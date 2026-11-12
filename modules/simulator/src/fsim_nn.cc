@@ -358,7 +358,7 @@ int run_nn(const FsimOptions &opts) {
     // C. RE-ORGANISE THE DATA
     // ---
     // Perform chaining and data reorganisation
-    if (reshape_info == "int32") {
+    if (processor == "vta" && reshape_info == "int32") {
       // If there is a single input
       if (nb_inp == 1) {
         // Get the previous layer
@@ -587,34 +587,27 @@ int run_nn(const FsimOptions &opts) {
       if (debug)
         printf("\t -> Processing QAdd (CPU)\n");
 
-      // Sanity checks
-      if (ctx.accX.size() != ctx.accY.size()) {
-        std::cerr << "ERROR: QAdd input mismatch size (accX: "
-                  << ctx.accX.size() << ", accY: " << ctx.accY.size() << ")"
-                  << std::endl;
-        return EXIT_FAILURE;
-      } else if (scaleC == 0.0f) {
-        std::cerr << "ERROR: ScaleC is zero for QAdd layer" << std::endl;
-        return EXIT_FAILURE;
-      }
+      // Define the layers
+      LayerContext &dep_ctx = layers_map[name_dep];
+      LayerContext &dep2_ctx = layers_map[name_dep2];
 
-      // Set the output size
-      ctx.outC.resize(ctx.accX.size());
+      // Get the previous layers
+      std::vector<out_dtype> dep_out =
+          convert_vector_type<out_dtype>(dep_ctx.res);
+      std::vector<out_dtype> dep2_out =
+          convert_vector_type<out_dtype>(dep2_ctx.res);
+
+      // Define the shape
+      std::vector<int> shape = {1, tensor_channel, tensor_height, tensor_width};
 
       // Perform the addition
-      for (size_t k = 0; k < ctx.accX.size(); ++k) {
-        // out = (Sa/Sc)*X + (Sb/Sc)*Y
-        // -> Computation decomposed to have semantic equivalence in floatting
-        // point
-        float valX = (float)ctx.accX[k] * scaleA;
-        float valY = (float)ctx.accY[k] * scaleB;
-        float val = (valX + valY) / scaleC;
-        // Round to out_dtype: the clamp to int8 belongs to the rescaling below.
-        ctx.outC[k] = (out_dtype)std::nearbyint(val);
-      }
+      ctx.outC = qlinear_add<out_dtype>(dep_out, dep2_out, shape, shape, scaleA,
+                                        offsetA, scaleB, offsetB, scaleC,
+                                        offsetC, block_size);
 
-      // Fix scale to 1.0
+      // Fix scale to 1.0 and offset to 0 (already applied in qlinear_add)
       scale = 1.0;
+      offsetC = 0;
     }
     // CONCATENATION
     else if (processor == "concat") {
@@ -633,22 +626,17 @@ int run_nn(const FsimOptions &opts) {
       std::vector<float> concat_scales;
       std::vector<int32_t> concat_zps;
 
-      // Define the shape
-      std::vector<int> shape = {1, tensor_channel, tensor_height, tensor_width};
-
       // Get the previous layers
       dep_out = convert_vector_type<out_dtype>(dep_ctx.res);
       dep2_out = convert_vector_type<out_dtype>(dep2_ctx.res);
       if (nb_inp == 2) {
         concat_inp = {dep_out, dep2_out};
-        concat_shapes = {shape, shape};
         concat_scales = {scaleA, scaleB};
         concat_zps = {offsetA, offsetB};
       } else if (nb_inp == 3) {
         dep3_out = convert_vector_type<out_dtype>(dep3_ctx.res);
 
         concat_inp = {dep_out, dep2_out, dep3_out};
-        concat_shapes = {shape, shape, shape};
         concat_scales = {scaleA, scaleB, scaleU};
         concat_zps = {offsetA, offsetB, offsetU};
       } else if (nb_inp == 4) {
@@ -656,9 +644,20 @@ int run_nn(const FsimOptions &opts) {
         dep4_out = convert_vector_type<out_dtype>(dep4_ctx.res);
 
         concat_inp = {dep_out, dep2_out, dep3_out, dep4_out};
-        concat_shapes = {shape, shape, shape, shape};
         concat_scales = {scaleA, scaleB, scaleU, scaleV};
         concat_zps = {offsetA, offsetB, offsetU, offsetV};
+      }
+
+      // Each producer records its own output shape. Inception branches share
+      // N/H/W but can have different C; the concat row describes input A only.
+      const std::vector<std::string> parents = {name_dep, name_dep2, name_dep3,
+                                                name_dep4};
+      for (int parent = 0; parent < nb_inp; ++parent) {
+        const auto &name = parents[parent];
+        concat_shapes.push_back(
+            {1, strToInt(get_csv_value(dependency_map, name.c_str(), 22)),
+             strToInt(get_csv_value(dependency_map, name.c_str(), 23)),
+             strToInt(get_csv_value(dependency_map, name.c_str(), 24))});
       }
 
       // Perform the concatenation
@@ -755,9 +754,6 @@ int run_nn(const FsimOptions &opts) {
 
       // Save the result
       ctx.value = float_res;
-
-    } else {
-      NULL;
     }
 
     // E. RESCALE THE RESULT
@@ -780,9 +776,9 @@ int run_nn(const FsimOptions &opts) {
       if (reshape_info == "direct") {
         const int out_ch_pad =
             ((out_tensor_channel + block_size - 1) / block_size) * block_size;
-        ctx.res = relayout_activation(
-            ctx.res, out_tensor_height * out_tensor_width, out_ch_pad,
-            block_size, /*to_flat=*/false);
+        ctx.res =
+            relayout_activation(ctx.res, out_tensor_height * out_tensor_width,
+                                out_ch_pad, block_size, /*to_flat=*/false);
       }
 
       /* Write the rescaled int8 back into OUT, as the board's in-place
@@ -790,6 +786,22 @@ int run_nn(const FsimOptions &opts) {
       if (ctx.mem_outC != nullptr && !ctx.res.empty())
         VTAMemCopyFromHost(ctx.mem_outC, ctx.res.data(),
                            ctx.res.size() * sizeof(std::int8_t));
+    }
+
+    // Dump logical NCHW values, retaining the arithmetic dtype. Floating CPU
+    // intermediates live in ctx.value in the same blocked layout as ctx.res;
+    // output_tensor<float> removes block padding without quantizing values.
+    if (dump_layers &&
+        (processor == "dequant" || processor == "convtranspose")) {
+      output_tensor(
+          ctx.value, block_size, 1, out_tensor_channel, out_tensor_height,
+          out_tensor_width,
+          construct_sim_output_path("fsim_out_" + ctx.suffix + ".bin"));
+    } else if (dump_layers && !ctx.res.empty()) {
+      output_tensor(
+          ctx.res, block_size, 1, out_tensor_channel, out_tensor_height,
+          out_tensor_width,
+          construct_sim_output_path("fsim_out_" + ctx.suffix + ".bin"));
     }
   }
 

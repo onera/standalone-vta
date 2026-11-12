@@ -234,7 +234,13 @@ object Checks {
               }
               .flatten
             consumer.toSeq.flatMap { case (idx, buf) =>
-              val need = ld.outCh.toLong * ld.outH * ld.outW
+              // A concat writes its block-padded output (see run_concat).
+              def up(x: Long): Long =
+                (x + blockSize - 1) / blockSize * blockSize
+              val need =
+                if (processor == "concat")
+                  up(ld.outH.toLong * ld.outW) * up(ld.outCh.toLong)
+                else ld.outCh.toLong * ld.outH * ld.outW
               val have = layers(idx).mem(buf).byteSize
               if (need > have)
                 Seq(s"  $processor $name: $need B > $buf $have B")

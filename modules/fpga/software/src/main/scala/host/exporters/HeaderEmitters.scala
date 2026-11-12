@@ -240,7 +240,9 @@ private[exporters] object HeaderRender {
        |    /* step ${s.stepIdx}: concat */
        |    { NN_STEP_CONCAT, "${s.layer}", { .concat = {
        |        { ${s.inpAddrs.map(Model.hex32).mkString(", ")} },
-       |        ${Model.hex32(s.out)}, ${s.nRows}u, ${s.nChPerInp}u, ${s.nbInp},
+       |        ${Model.hex32(s.out)}, ${s.nRows}u,
+       |        { ${s.channels.padTo(4, 0).map(c => s"${c}u").mkString(", ")} },
+       |        ${s.nbInp},
        |        { ${PyFmt.float(s.scaleA)}f, ${PyFmt.float(s.scaleB)}f, ${PyFmt
         .float(s.scaleU)}f, ${PyFmt.float(s.scaleV)}f },
        |        { ${s.offsetA}, ${s.offsetB}, ${s.offsetU}, ${s.offsetV} },

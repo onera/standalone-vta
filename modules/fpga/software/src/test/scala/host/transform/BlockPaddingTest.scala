@@ -133,6 +133,7 @@ class BlockPaddingTest extends AnyFlatSpec with Matchers with OptionValues {
       "ConvA" -> layerDep("vta", "im2row", Nil),
       "ConvB" -> layerDep("vta", "im2row", Nil),
       "Cat" -> layerDep("concat", "im2row", Seq("ConvA", "ConvB"), nbInp = 2)
+        .copy(outCh = 2 * C)
     )
     val layers = Seq(
       layerInfo("ConvA", Padded, 0x1000L, "im2row"),
@@ -155,6 +156,7 @@ class BlockPaddingTest extends AnyFlatSpec with Matchers with OptionValues {
       "ConvA" -> layerDep("vta", "im2row", Nil),
       "PoolB" -> layerDep("vta", "int32", Nil),
       "Cat" -> layerDep("concat", "im2row", Seq("ConvA", "PoolB"), nbInp = 2)
+        .copy(outCh = 2 * C)
     )
     val layers = Seq(
       layerInfo("ConvA", Padded, 0x1000L, "im2row"), // padded  -> bit clear
@@ -166,6 +168,44 @@ class BlockPaddingTest extends AnyFlatSpec with Matchers with OptionValues {
 
     cat.compactMask shouldBe 0x2 // branch 1 only
     cat.nRowsValid shouldBe N.toLong // the compact branch's real rows
+  }
+
+  it should "take each branch's channels from its producer" in {
+    // Inception-style: the branches share H x W but not C.
+    val order =
+      Seq((0, "vta", "ConvA"), (1, "vta", "ConvB"), (2, "concat", "Cat"))
+    val deps = Map(
+      "ConvA" -> layerDep("vta", "im2row", Nil),
+      "ConvB" -> layerDep("vta", "im2row", Nil).copy(outCh = 40),
+      "Cat" -> layerDep("concat", "im2row", Seq("ConvA", "ConvB"), nbInp = 2)
+        .copy(outCh = C + 40)
+    )
+    val layers = Seq(
+      layerInfo("ConvA", Padded, 0x1000L, "im2row"),
+      layerInfo("ConvB", roundUp(N.toLong) * roundUp(40L), 0x100000L, "im2row")
+    )
+    val cat = plan(order, deps, layers, Map("Cat" -> 0x200000L)).steps
+      .collectFirst { case s: ConcatStep => s }
+      .value
+
+    cat.channels shouldBe Seq(C, 40)
+    cat.compactMask shouldBe 0 // both padded for their own channel count
+  }
+
+  it should "reject branches whose channels do not sum to the output" in {
+    val order =
+      Seq((0, "vta", "ConvA"), (1, "vta", "ConvB"), (2, "concat", "Cat"))
+    val deps = Map(
+      "ConvA" -> layerDep("vta", "im2row", Nil),
+      "ConvB" -> layerDep("vta", "im2row", Nil),
+      "Cat" -> layerDep("concat", "im2row", Seq("ConvA", "ConvB"), nbInp = 2)
+    )
+    val layers = Seq(
+      layerInfo("ConvA", Padded, 0x1000L, "im2row"),
+      layerInfo("ConvB", Padded, 0x100000L, "im2row")
+    )
+    an[IllegalArgumentException] should be thrownBy
+      plan(order, deps, layers, Map("Cat" -> 0x200000L))
   }
 
   // ---------------------------------------------------------- allocation ---

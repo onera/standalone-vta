@@ -747,15 +747,14 @@
     * Rescales input vector values, adds an offset, and clamps to int8.
     *
     * Operations pipeline:
-    * 1. Multiply value by rescale_factor (floating point).
-    * 2. Round the result to the nearest integer.
-    * 3. Add the integer offset.
-    * 4. Clamp the result to the int8 range [-128, 127].
-    * 5. Cast to int8_t.
+    * 1. Convert the value to float32 and multiply by the float32 rescale factor.
+    * 2. Round to nearest, ties to even.
+    * 3. Clamp to the int8 range shifted by the output offset.
+    * 4. Convert to an integer, add the offset, and cast to int8_t.
     *
     * Args:
     * input_vector: Input vector of type T.
-    * rescale_factor: Floating point factor.
+    * rescale_factor: Float32 multiplier.
     * offset: Integer offset to add after scaling.
     *
     * Returns:
@@ -764,27 +763,23 @@
   template <typename T>
   std::vector<int8_t> rescaling(
       const std::vector<T>& input_vector,
-      double rescale_factor,
+      float rescale_factor,
       int32_t offset) {
 
       std::vector<int8_t> result;
       // Reserve memory to avoid reallocations
       result.reserve(input_vector.size());
 
+      // Clamp in the centered domain before converting back to an integer.
+      // A float32 product can exceed the int32 range even for an int32 input.
+      const float min_centered = -128.0f - offset;
+      const float max_centered = 127.0f - offset;
       for (const auto& val : input_vector) {
-          // 1. Multiply by factor (cast input to double for precision)
-          // 2. Round to nearest integer
-          double scaled_val = std::nearbyint(static_cast<double>(val) * rescale_factor); // round vs nearbyint
-
-          // 3. Add offset (cast back to int32 for arithmetic)
-          int32_t offsetted_val = static_cast<int32_t>(scaled_val) + offset;
-
-          // 4. Clamp to int8 range [-128, 127]
-          // We force the bounds to be integers to ensure correct comparison
-          int32_t clamped_val = std::clamp(offsetted_val, -128, 127);
-
-          // 5. Cast to int8_t
-          result.push_back(static_cast<int8_t>(clamped_val));
+          const float scaled = static_cast<float>(val) * rescale_factor;
+          const float rounded = std::nearbyintf(scaled);
+          const auto centered = static_cast<int32_t>(
+              std::clamp(rounded, min_centered, max_centered));
+          result.push_back(static_cast<int8_t>(centered + offset));
       }
 
       return result;
@@ -952,6 +947,10 @@
           throw std::invalid_argument("Size mismatch between inputs, shapes, or scales.");
       }
       if (inputs.empty()) return {};
+      if (output_scale == 0.0f) {
+          throw std::invalid_argument("QLinearConcat output scale cannot be zero.");
+      }
+      const float inv_output_scale = 1.0f / output_scale;
 
       // 1. DETERMINE OUTPUT SHAPE
       std::vector<int> out_shape = shapes[0];
@@ -984,6 +983,7 @@
           const auto& shape = shapes[i];
           float scale_in = input_scales[i];
           int32_t zp_in = input_zps[i];
+          const float multiplier = scale_in * inv_output_scale;
 
           int N = shape[0];
           int C = shape[1];
@@ -1023,12 +1023,13 @@
                           // Get Value
                           T val_q = input_tensor[b][c][h][w];
 
-                          // Dequantize: (x - zp_in) * s_in
-                          float val_f = (static_cast<float>(val_q) - zp_in) * scale_in;
-
-                          // Requantize: (x / s_out) + zp_out
-                          // Using nearbyint for rounding
-                          int32_t val_rec = static_cast<int32_t>(std::nearbyint(val_f / output_scale)) + output_zp; // round vs nearbyint
+                          const int32_t centered =
+                              static_cast<int32_t>(val_q) - zp_in;
+                          const float scaled =
+                              static_cast<float>(centered) * multiplier;
+                          int32_t val_rec =
+                              static_cast<int32_t>(std::nearbyintf(scaled)) +
+                              output_zp;
                           
                           // Clamp (assuming int8 output range)
                           val_rec = std::clamp(val_rec, -128, 127);
@@ -1054,6 +1055,113 @@
       int n_cols = out_C;
       bool isSquare = true; 
 
+      return data_formatting(flat_vector, m_rows, n_cols, block_size, isSquare);
+  }
+
+  // qlinear_add
+  /**
+   * Quantized Linear Addition: adds two quantized tensors with different scales and zero-points.
+   * Real-valued formula: ((A-zA)*sA + (B-zB)*sB)/sC.
+   * Embedded evaluation precomputes invC=1.0f/sC, mA=sA*invC, mB=sB*invC.
+   * Each product and their sum are rounded separately to float32 before
+   * nearbyintf, output zero-point addition, and int8 saturation. A direct
+   * element-wise division is not bit-equivalent near a half-integer.
+   *
+   * Args:
+   *   inputA: First input vector in VTA block format.
+   *   inputB: Second input vector in VTA block format.
+   *   shapeA: Shape of first tensor [N, C, H, W].
+   *   shapeB: Shape of second tensor [N, C, H, W].
+   *   scaleA: Scale for input A.
+   *   zpA: Zero-point for input A.
+   *   scaleB: Scale for input B.
+   *   zpB: Zero-point for input B.
+   *   scaleC: Scale for output C.
+   *   zpC: Zero-point for output C.
+   *   block_size: Architecture block size (default 16).
+   *
+   * Returns:
+   *   Formatted output vector in VTA block layout.
+   */
+  template <typename T>
+  std::vector<T> qlinear_add(
+      const std::vector<T>& inputA,
+      const std::vector<T>& inputB,
+      const std::vector<int>& shapeA,
+      const std::vector<int>& shapeB,
+      float scaleA,
+      int32_t zpA,
+      float scaleB,
+      int32_t zpB,
+      float scaleC,
+      int32_t zpC,
+      int block_size = 16
+  ) {
+      if (scaleC == 0.0f) {
+          throw std::invalid_argument("ERROR: Output scale cannot be zero for QLinearAdd.");
+      }
+      if (inputA.empty() || inputB.empty()) return {};
+
+      const float invScaleC = 1.0f / scaleC;
+      const float multiplierA = scaleA * invScaleC;
+      const float multiplierB = scaleB * invScaleC;
+
+      int N = shapeA[0];
+      int C = shapeA[1];
+      int H = shapeA[2];
+      int W = shapeA[3];
+
+      // 1. RECONSTRUCT TENSOR A
+      int matrix_hA = H * W * N;
+      int matrix_wA = C;
+      int block_colA = (matrix_wA + block_size - 1) / block_size;
+      auto list_blocksA = to_blocks(inputA, block_colA, block_size);
+      auto matrixA = unsplit(list_blocksA, block_size, matrix_hA, matrix_wA);
+      auto tensorA = mat_to_tensor(matrixA, N, C, H, W);
+
+      // 2. RECONSTRUCT TENSOR B
+      int matrix_hB = shapeB[2] * shapeB[3] * shapeB[0];
+      int matrix_wB = shapeB[1];
+      int block_colB = (matrix_wB + block_size - 1) / block_size;
+      auto list_blocksB = to_blocks(inputB, block_colB, block_size);
+      auto matrixB = unsplit(list_blocksB, block_size, matrix_hB, matrix_wB);
+      auto tensorB = mat_to_tensor(matrixB, shapeB[0], shapeB[1], shapeB[2], shapeB[3]);
+
+      // 3. COMPUTE SUM & REQUANTIZE TO OUTPUT TENSOR
+      std::vector<std::vector<std::vector<std::vector<T>>>> output_tensor(
+          N, std::vector<std::vector<std::vector<T>>>(
+              C, std::vector<std::vector<T>>(
+                  H, std::vector<T>(W, T{}))));
+
+      for (int b = 0; b < N; ++b) {
+          for (int c = 0; c < C; ++c) {
+              for (int h = 0; h < H; ++h) {
+                  for (int w = 0; w < W; ++w) {
+                      const int32_t centeredA =
+                          static_cast<int32_t>(tensorA[b][c][h][w]) - zpA;
+                      const int32_t centeredB =
+                          static_cast<int32_t>(tensorB[b][c][h][w]) - zpB;
+                      const float termA =
+                          static_cast<float>(centeredA) * multiplierA;
+                      const float termB =
+                          static_cast<float>(centeredB) * multiplierB;
+                      const float scaled = termA + termB;
+                      int32_t val_rec =
+                          static_cast<int32_t>(std::nearbyintf(scaled)) + zpC;
+                      val_rec = std::clamp(val_rec, -128, 127);
+                      output_tensor[b][c][h][w] = static_cast<T>(val_rec);
+                  }
+              }
+          }
+      }
+
+      // 4. FLATTEN OUTPUT TENSOR
+      auto flat_vector = tensor_to_flat_matrix_rows(output_tensor);
+
+      // 5. APPLY DATA FORMATTING
+      int m_rows = N * H * W;
+      int n_cols = C;
+      bool isSquare = true;
       return data_formatting(flat_vector, m_rows, n_cols, block_size, isSquare);
   }
 
@@ -1110,10 +1218,14 @@
       // Reserve memory to avoid reallocations
       result.reserve(input_vector.size());
 
+      if (scale == 0.0f) {
+          throw std::invalid_argument("QuantizeLinear scale cannot be zero.");
+      }
+      const float inv_scale = 1.0f / scale;
+
       for (const auto& val : input_vector) {
-          // 1. Divide by scale
-          // 2. Round to nearest integer (using nearbyint)
-          double scaled_val = std::nearbyint(val / scale); // round vs nearbyint
+          const float scaled = val * inv_scale;
+          const float scaled_val = std::nearbyintf(scaled);
 
           // 3. Add Zero Point
           int32_t quant_val = static_cast<int32_t>(scaled_val) + zero_point;

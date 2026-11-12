@@ -14,6 +14,7 @@ REFERENCE_OUTPUT_DIR := $(PROJECT_DIR)/reference_output
 SIMULATOR_OUTPUT_DIR := $(PROJECT_DIR)/simulators_output
 HW_OUTPUT_DIR := $(PROJECT_DIR)/build
 MILL=cd $(PROJECT_DIR) && ./mill
+TRAINING_OUTPUT_DIR  := $(PROJECT_DIR)/training_output
 
 # The compiler scripts resolve their output dirs from the environment
 export VTA_COMPILER_OUT := $(COMPILER_OUTPUT_DIR)
@@ -31,6 +32,7 @@ TSIM_DIR         := $(SRC_DIR)/hardware
 CONFIG_DIR       := $(PROJECT_DIR)/config
 FPGA_HW_DIR      := $(SRC_DIR)/fpga/synthesis
 FPGA_SW_DIR      := $(SRC_DIR)/fpga/software
+
 
 # ==============================================================================
 # CONFIGURATION
@@ -91,7 +93,7 @@ ONNX_FILE ?= onnx/qyolo_pattern.onnx
         fsim_inference fsim_single_layer vsim_single_layer vsim_inference tsim \
         run execute compile_and_run compile_all run_all \
         test_gemm test_alu test_bias_expansion custom_insn \
-        clean force_clean cleaner clean_bin clean_csv clean_hw clean_fpga \
+        clean force_clean cleaner clean_bin clean_csv clean_hw clean_fpga clean_training \
         debug help FORCE
 
 # ==============================================================================
@@ -301,7 +303,7 @@ clean: | $(COMPILER_OUTPUT_DIR) $(REFERENCE_OUTPUT_DIR) $(SIMULATOR_OUTPUT_DIR) 
 	-rm $(LOG_OUTPUT_DIR)/*.*
 	-rm $(SIMULATOR_OUTPUT_DIR)/*.*
 
-cleaner: clean fsim_clean clean_hw ## Delete generated files and the FSIM build directory
+cleaner: clean fsim_clean clean_hw clean_training ## Delete generated files and the FSIM build directory
 
 force_clean: cleaner ## backward compatible clean
 
@@ -318,6 +320,9 @@ clean_fpga: ## Clean Vitis and Vivado workspaces
 	-rm -r $(FPGA_HW_DIR)/build
 	-rm -r $(FPGA_SW_DIR)/build
 	-rm -r $(FPGA_SW_DIR)/gen
+
+clean_training: ## Clean training outputs
+	-rm -r $(TRAINING_OUTPUT_DIR)/*
 
 # ==============================================================================
 # OUTPUT DIRECTORIES

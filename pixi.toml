@@ -3,7 +3,9 @@ name = "standalone-vta"
 version = "0.2.0"
 description = "Complete environment for training, ONNX export and Chisel/Verilator simulation and FPGA implementation of the STANDALONE-VTA"
 authors = ["Julien Posso <jposso@onera.fr>"]
-# Add conda-forge first to resolve system library channels, followed by PyTorch and NVIDIA
+# Torch now comes from the PyPI CPU index (training feature), so pytorch and
+# nvidia supply nothing; they stay listed because dropping a channel makes pixi
+# re-solve every environment, moving the default env's C++ toolchain.
 channels = ["conda-forge", "pytorch", "nvidia"]
 # win-64 applies to the default (core) environment only; the training feature
 # below restricts itself to linux-64.
@@ -19,6 +21,8 @@ MILL_COMPLETION_FZF = "yes" # enables fzf in the mill-completion shell script, s
 # fails with "zlib.h: No such file or directory".
 CPPFLAGS = "-I$CONDA_PREFIX/include"
 LDFLAGS = "-L$CONDA_PREFIX/lib"
+# The training package is imported as `src.training` from the workspace root.
+PYTHONPATH = "$PIXI_PROJECT_ROOT"
 
 # --- Default environment ---------------------------------------------------
 # Everything needed for the VTA compile / simulate / test / FPGA-host flow.
@@ -66,29 +70,20 @@ onnx = "==1.18.0"
 
 # --- Training / quantization feature ---------------------------------------
 # Only present in the `training` environment (see [environments] below), so a
-# plain `pixi install` / default env does not drag in PyTorch + CUDA.
+# plain `pixi install` / default env does not drag in PyTorch.
 
 [feature.training]
 # Training is linux-only; this keeps the `training` env off win-64 even though
 # the workspace lists win-64 for the default env.
 platforms = ["linux-64"]
 
-[feature.training.dependencies]
-# PyTorch ecosystem with GPU support (CUDA 12.1)
-# Pixi directly downloads heavy NVIDIA dependencies in an isolated manner
-cuda-nvcc = "12.1.*"
-pytorch = "2.11.*"
-torchvision = "0.26.*"
-
 [feature.training.pypi-dependencies]
-onnx-graphsurgeon = "==0.3.27"
+onnx-graphsurgeon = "==0.6.1"
 onnxscript = "==0.6.2"
 executorch = "==1.2.0"
-torchao = "==0.17.*"
-
-# NVIDIA index is only needed to resolve the training PyPI packages.
-[feature.training.pypi-options]
-extra-index-urls = ["https://pypi.ngc.nvidia.com"]
+torch = { version = "==2.11.*", index = "https://download.pytorch.org/whl/cpu" }
+torchvision = { version = "==0.26.*", index = "https://download.pytorch.org/whl/cpu" }
+torchao = { version = "==0.17.*", index = "https://download.pytorch.org/whl/cpu" }
 
 # --- Notebooks feature ----------------------------------------------------
 # marimo notebooks for the FPGA host flow (tutorials/).
