@@ -12,7 +12,7 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
-from src.training.onnx_utils import verify_onnx
+from modules.training.onnx_utils import verify_onnx
 
 
 def test_comparison_uses_actual_sample_count(

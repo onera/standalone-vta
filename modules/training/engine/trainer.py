@@ -6,7 +6,7 @@ import torchao
 from tqdm import tqdm
 from typing import Dict, Union, Optional
 from torch.utils.data import DataLoader
-from src.training.utils import RunningAverage
+from modules.training.utils import RunningAverage
 
 logger = logging.getLogger(__name__)
 

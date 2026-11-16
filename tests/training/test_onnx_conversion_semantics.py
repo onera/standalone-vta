@@ -10,7 +10,7 @@ import onnxruntime as ort
 import pytest
 from onnx import TensorProto, helper, numpy_helper
 
-from src.training.onnx_utils import convert_qdq_to_qlinear_onnx
+from modules.training.onnx_utils import convert_qdq_to_qlinear_onnx
 
 
 def _make_model(

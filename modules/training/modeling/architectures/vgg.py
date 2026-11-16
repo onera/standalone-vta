@@ -1,7 +1,7 @@
 from typing import Tuple, Union
 import torch
 import torch.nn as nn
-from src.training.modeling.common import ConvBnAct
+from modules.training.modeling.common import ConvBnAct
 
 class VGG16(nn.Module):
     """VGG-16 (Configuration C) adapted for Standalone-VTA compiler constraints.

@@ -1,7 +1,7 @@
 import os
 import tempfile
 import pytest
-from src.training.config import TrainingConfig
+from modules.training.config import TrainingConfig
 
 def test_config_defaults():
     cfg = TrainingConfig()

@@ -5,8 +5,8 @@ import torch
 import torch.nn as nn
 from torchao.quantization.pt2e.fake_quantize import FakeQuantizeBase
 
-from src.training.modeling import get_model
-from src.training.quantization import convert_quantized_model, prepare_qat_model
+from modules.training.modeling import get_model
+from modules.training.quantization import convert_quantized_model, prepare_qat_model
 
 
 @pytest.mark.parametrize("with_batch_norm", [False, True])

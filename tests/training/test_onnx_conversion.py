@@ -3,8 +3,8 @@ import tempfile
 import pytest
 import torch
 import torch.nn as nn
-from src.training.quantization import prepare_qat_model, convert_quantized_model
-from src.training.onnx_utils import convert_qdq_to_qlinear_onnx
+from modules.training.quantization import prepare_qat_model, convert_quantized_model
+from modules.training.onnx_utils import convert_qdq_to_qlinear_onnx
 
 class SimpleDummyConv(nn.Module):
     def __init__(self):

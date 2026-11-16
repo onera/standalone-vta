@@ -20,7 +20,7 @@ existing LeNet5 QDQ export from the repository root:
 pixi run -e training python - <<'PY'
 from pathlib import Path
 import onnx
-from src.training.onnx_utils import convert_qdq_to_qlinear_onnx
+from modules.training.onnx_utils import convert_qdq_to_qlinear_onnx
 
 output = Path("compiler_output/onnx_conversion/lenet5_qlinear.onnx")
 output.parent.mkdir(parents=True, exist_ok=True)

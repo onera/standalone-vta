@@ -16,7 +16,7 @@ def compile_and_run_vta(onnx_path: str) -> bool:
         True if compilation and execution succeeded, False otherwise.
     """
     # Manage paths relative to current script
-    # This file is located in src/training/vta/, we need to go up three levels to find the repo root
+    # This file is located in modules/training/vta/, we need to go up three levels to find the repo root
     script_dir = os.path.dirname(os.path.abspath(__file__))
     
     # Target execution directory (../../examples relative to root)

@@ -4,20 +4,20 @@ import torch
 import torch.optim as optim
 from tqdm.contrib.logging import logging_redirect_tqdm
 
-from src.training.config import parse_args, TrainingConfig
-from src.training.data import get_data_loaders
-from src.training.modeling import get_model
+from modules.training.config import parse_args, TrainingConfig
+from modules.training.data import get_data_loaders
+from modules.training.modeling import get_model
 
-from src.training.quantization import prepare_qat_model, convert_quantized_model
-from src.training.engine import train_model
-from src.training.solver.loss import FlattenCrossEntropyLoss
-from src.training.onnx_utils import convert_qdq_to_qlinear_onnx, verify_onnx
-from src.training.vta import compile_and_run_vta
-from src.training.utils import set_seed, select_device
-from src.training.logging_utils import configure_logging
+from modules.training.quantization import prepare_qat_model, convert_quantized_model
+from modules.training.engine import train_model
+from modules.training.solver.loss import FlattenCrossEntropyLoss
+from modules.training.onnx_utils import convert_qdq_to_qlinear_onnx, verify_onnx
+from modules.training.vta import compile_and_run_vta
+from modules.training.utils import set_seed, select_device
+from modules.training.logging_utils import configure_logging
 
-# Keep the package logger when invoked with ``python -m src.training.train``.
-logger = logging.getLogger("src.training.train")
+# Keep the package logger when invoked with ``python -m modules.training.train``.
+logger = logging.getLogger("modules.training.train")
 
 def main() -> None:
     """Runs training, quantization, ONNX export, comparison and optional VTA execution.
@@ -75,7 +75,7 @@ def main() -> None:
     qat_model = prepare_qat_model(model, example_inputs, min_batch=1, max_batch=cfg.batch_size)
 
     # 5. Train Model
-    with logging_redirect_tqdm(loggers=[logging.getLogger("src.training")]):
+    with logging_redirect_tqdm(loggers=[logging.getLogger("modules.training")]):
         qat_model = train_model(
             qat_model,
             loaders,

@@ -7,9 +7,9 @@ import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
 from torchao.quantization.pt2e.fake_quantize import FakeQuantizeBase
 
-from src.training.engine import train_model
-from src.training.quantization import prepare_qat_model
-from src.training.solver.loss import FlattenCrossEntropyLoss
+from modules.training.engine import train_model
+from modules.training.quantization import prepare_qat_model
+from modules.training.solver.loss import FlattenCrossEntropyLoss
 
 
 def test_validation_freezes_observers_and_training_resumes_updates() -> None:

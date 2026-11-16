@@ -10,8 +10,8 @@ Run commands from the repository root using the Pixi `training` environment.
 For a short CPU run with LeNet5 and FashionMNIST:
 
 ```bash
-pixi run -e training python -m src.training.train \
-  --config src/training/configs/lenet5.yaml \
+pixi run -e training python -m modules.training.train \
+  --config modules/training/configs/lenet5.yaml \
   --device cpu --epochs 1 --max-steps-per-epoch 3 --skip-vta
 ```
 
@@ -20,7 +20,7 @@ configuration. Use `--max-steps-per-epoch 0` for full epochs; the step limit
 otherwise applies to both training and validation. Inspect available options:
 
 ```bash
-pixi run -e training python -m src.training.train --help
+pixi run -e training python -m modules.training.train --help
 ```
 
 By default, outputs are written to `training_output/<model_name>/`:

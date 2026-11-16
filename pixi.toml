@@ -21,7 +21,7 @@ MILL_COMPLETION_FZF = "yes" # enables fzf in the mill-completion shell script, s
 # fails with "zlib.h: No such file or directory".
 CPPFLAGS = "-I$CONDA_PREFIX/include"
 LDFLAGS = "-L$CONDA_PREFIX/lib"
-# The training package is imported as `src.training` from the workspace root.
+# The training package is imported as `modules.training` from the workspace root.
 PYTHONPATH = "$PIXI_PROJECT_ROOT"
 
 # --- Default environment ---------------------------------------------------

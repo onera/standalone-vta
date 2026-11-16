@@ -9,7 +9,7 @@ def configure_logging() -> None:
     Repeated calls replace this package's console handler. Library callers can
     instead configure standard Python logging themselves.
     """
-    logger = logging.getLogger("src.training")
+    logger = logging.getLogger("modules.training")
     handler = logging.StreamHandler()
     handler.setFormatter(logging.Formatter("{levelname:<7} {message}", style="{"))
     for existing in logger.handlers[:]:

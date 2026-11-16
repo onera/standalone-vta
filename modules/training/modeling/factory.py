@@ -1,6 +1,6 @@
 from typing import Tuple, Union
 import torch.nn as nn
-from src.training.modeling.architectures import LeNet5, VGG16, ResNet18, GoogLeNet
+from modules.training.modeling.architectures import LeNet5, VGG16, ResNet18, GoogLeNet
 
 MODEL_REGISTRY = {
     "LeNet5": LeNet5,

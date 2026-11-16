@@ -1,6 +1,6 @@
 import pytest
 import torch
-from src.training.modeling import MODEL_REGISTRY, get_model
+from modules.training.modeling import MODEL_REGISTRY, get_model
 
 @pytest.mark.parametrize("model_name", list(MODEL_REGISTRY.keys()))
 def test_model_instantiation_and_forward(model_name: str):
