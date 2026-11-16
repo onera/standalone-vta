@@ -2,25 +2,15 @@ from typing import Dict, List, Optional, Tuple, Any
 import json
 import os
 import sys
-import subprocess
 import numpy as np
 
 # Retrieve standalone-vta directories dynamically
 script_dir: str = os.path.dirname(os.path.abspath(__file__))
 standalone_vta_dir: str = os.path.abspath(os.path.join(script_dir, "../../.."))
-examples_dir: str = os.path.join(standalone_vta_dir, "examples")
 compiler_dir: str = os.path.join(standalone_vta_dir, "modules/compiler")
 
 sys.path.append(compiler_dir)
 
-# Same output dirs as examples/Makefile exports to the stages it runs, so this
-# script reads what the pipeline below wrote.
-for _var, _dir in (
-    ("VTA_COMPILER_OUT", "compiler_output"),
-    ("VTA_REFERENCE_OUT", "reference_output"),
-    ("VTA_SIMULATOR_OUT", "simulators_output"),
-):
-    os.environ.setdefault(_var, os.path.join(standalone_vta_dir, _dir))
 
 from utils.numpy_implementation import (
     NumPyReferenceEngine,
@@ -34,37 +24,6 @@ from utils.find_project_root import (
     simulator_output_setup,
 )
 from utils.read_csv import load_csv_to_dict
-
-
-def run_pipeline(model_path: str) -> None:
-    """Compiles the model and runs functional simulation with layer dumping enabled.
-
-    Args:
-        model_path: Absolute path to the ONNX model file.
-
-    Raises:
-        RuntimeError: If the compilation or simulation subprocess fails.
-    """
-    print("Compiling and running functional simulation with layer dumping...", flush=True)
-    try:
-        subprocess.run(
-            [
-                "make",
-                "-C",
-                examples_dir,
-                f"ONNX_FILE={model_path}",
-                "RUNTIME_FLAGS=--dump-layers",
-                "clean",
-                "nn_compiler",
-                "reference",
-                "vta_compiler",
-                "fsim_inference",
-            ],
-            check=True,
-            env=os.environ.copy(),
-        )
-    except subprocess.CalledProcessError as e:
-        raise RuntimeError(f"VTA compilation or simulation run failed: {e}")
 
 
 def load_input_tensor(output_dir: str, first_layer_name: str, dep_dict: Dict[str, List[str]]) -> Tuple[np.ndarray, str, List[int]]:
@@ -419,19 +378,25 @@ def compare_layer_outputs(
 
 
 def main() -> None:
-    """Main execution function to run bit-accuracy layer-by-layer comparison."""
-    if len(sys.argv) > 1:
-        model_path: str = os.path.abspath(sys.argv[1])
-    else:
-        model_path: str = os.path.join(examples_dir, "onnx/qyolo_pattern.onnx")
+    """Compares every fsim layer dump with the NumPy reference, bit for bit.
+
+    Usage: ``compare_layers.py <model.onnx> <config.json>``. The three input
+    dirs come from the environment, like every compiler stage: the compile
+    (``VTA_COMPILER_OUT``: dependency.csv), the ONNX reference
+    (``VTA_REFERENCE_OUT``: input_nn.bin) and the ``--dump-layers`` fsim run
+    (``VTA_SIMULATOR_OUT``). Mill wires all three from its cached tasks:
+    ``./mill "run[<model>,<config>].compareLayers"``.
+    """
+    if len(sys.argv) != 3:
+        print("Usage: compare_layers.py <model.onnx> <config.json>", flush=True)
+        sys.exit(2)
+    model_path: str = os.path.abspath(sys.argv[1])
+    config_path: str = os.path.abspath(sys.argv[2])
 
     print(f"Target ONNX model: {model_path}", flush=True)
     if not os.path.exists(model_path):
         print(f"ERROR: Model file '{model_path}' does not exist.", flush=True)
         sys.exit(1)
-
-    # Step 1: Run compilation and simulation
-    run_pipeline(model_path)
 
     # Output directories
     output_dir: str = compiler_output_setup()
@@ -460,9 +425,9 @@ def main() -> None:
 
     all_matched: bool = True
     executed_layers_count: int = 0
-    # run_pipeline uses this same hardware configuration. Do not assume B=16
-    # when decoding the pre-rescale stream of a different VTA configuration.
-    with open(os.path.join(standalone_vta_dir, "config/vta_config.json"), encoding="utf-8") as config_file:
+    # The configuration the model was compiled and simulated with. Do not assume
+    # B=16 when decoding the pre-rescale stream of a different VTA configuration.
+    with open(config_path, encoding="utf-8") as config_file:
         hardware_config = json.load(config_file)
     block_size = 1 << int(hardware_config["LOG_BLOCK"])
     output_bits = 1 << int(hardware_config["LOG_OUT_WIDTH"])

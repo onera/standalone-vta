@@ -45,7 +45,11 @@ training run logs the exact command:
 ```bash
 pixi run ./mill -Dvta.onnx.file=training_output/LeNet5/lenet5_qlinear.onnx default.fsim
 pixi run ./mill -Dvta.onnx.file=training_output/LeNet5/lenet5_qlinear.onnx default.vsim
+pixi run ./mill -Dvta.onnx.file=training_output/LeNet5/lenet5_qlinear.onnx default.compareLayers
 ```
+
+`compareLayers` checks every fsim layer, and the pre-rescale accumulators,
+against the NumPy reference engine bit for bit.
 
 The file's basename (`lenet5_qlinear`) is the model key of `run[...]`, so each
 trained model keeps its own cached compile and simulator results. See

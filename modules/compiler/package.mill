@@ -31,6 +31,8 @@ object `package` extends Module { m =>
   def checkMain = moduleDir / "reference_computation" / "check_bin.py"
   def genIrInputsMain = moduleDir / "utils" / "gen_ir_inputs.py"
   def compareMain = moduleDir / "reference_computation" / "compare_bin.py"
+  def compareLayersMain =
+    moduleDir / "reference_computation" / "compare_layers.py"
 
   /** The python the compiler stages run under: whatever is first on PATH.
     */
@@ -206,6 +208,24 @@ object `package` extends Module { m =>
     /** Byte-compare two simulator outputs; throws when they differ. */
     def runCompare(a: os.Path, b: os.Path): Unit =
       exec(compareMain, Seq(a.toString, b.toString))
+
+    /** Compare every layer of a `--dump-layers` fsim run with the NumPy
+      * reference engine, bit for bit; throws on any mismatch.
+      */
+    def runCompareLayers(
+      onnx: os.Path,
+      config: os.Path,
+      compDir: os.Path,
+      refDir: os.Path,
+      dumpDir: os.Path
+    ): Unit =
+      exec(
+        compareLayersMain,
+        Seq(onnx.toString, config.toString),
+        compDir = Some(compDir),
+        refDir = Some(refDir),
+        simDir = Some(dumpDir)
+      )
   }
 
   /** The compiler stages, ready to call: resolve it inside a `Task {}` block

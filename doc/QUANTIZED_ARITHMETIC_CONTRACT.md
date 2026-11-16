@@ -111,22 +111,22 @@ model that fsim or the board evaluates differently.
 pixi run ./mill modules.compiler.test              # NumPy contract, compare_layers, ALU strategy
 pixi run ./mill modules.fpga.software.testCpuOps    # board CPU ops vs fsim
 pixi run ./mill modules.fpga.software.test          # concat descriptor generation
-pixi run python modules/compiler/reference_computation/compare_layers.py \
-  examples/onnx/qyolo.onnx
+pixi run ./mill "examples.onnx[qyolo,vta_config].compareLayers"   # layer by layer vs NumPy
 ```
 
-The trained QLinear models can be checked individually with the same pipeline:
+The trained QLinear models can be checked individually with the same pipeline,
+through `run[...]` and the model's file (`<model>_qlinear.onnx` is its key):
 
 ```bash
-pixi run python modules/compiler/reference_computation/compare_layers.py \
-  training_output/LeNet5/lenet5_qlinear.onnx
-pixi run python modules/compiler/reference_computation/compare_layers.py \
-  training_output/VGG16/vgg16_qlinear.onnx
-pixi run python modules/compiler/reference_computation/compare_layers.py \
-  training_output/ResNet18/resnet18_qlinear.onnx
-pixi run python modules/compiler/reference_computation/compare_layers.py \
-  training_output/GoogLeNet/googlenet_qlinear.onnx
+pixi run ./mill -Dvta.onnx.file=training_output/LeNet5/lenet5_qlinear.onnx default.compareLayers
+pixi run ./mill -Dvta.onnx.file=training_output/VGG16/vgg16_qlinear.onnx default.compareLayers
+pixi run ./mill -Dvta.onnx.file=training_output/ResNet18/resnet18_qlinear.onnx default.compareLayers
+pixi run ./mill -Dvta.onnx.file=training_output/GoogLeNet/googlenet_qlinear.onnx default.compareLayers
 ```
+
+`compareLayers` reuses the cached compile, ONNX reference and `--dump-layers`
+fsim run (`layerDumps`) and checks them with
+`modules/compiler/reference_computation/compare_layers.py`.
 
 The Python tests cover ties, saturation, non-zero zero-points, and every
 supported arithmetic operator. The host CPU-op test compiles the real embedded

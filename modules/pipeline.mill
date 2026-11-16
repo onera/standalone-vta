@@ -885,4 +885,29 @@ trait PostSynthTasks extends LayerDumpTasks with HasFpgaBoard {
   * the front-end agnostic `HasCompilableModel`: this is the pipeline for an
   * ONNX model, so it is what supplies the front end.
   */
-trait VtaPipelineModule extends VitisTasks with PostSynthTasks with HasOnnxModel
+/** The layer-by-layer check against the NumPy reference engine.
+  *
+  * Needs both the ONNX model (the NumPy engine runs it) and the per-layer fsim
+  * dumps, which sit in two different traits; this is where they meet.
+  */
+trait LayerCompareTasks extends LayerDumpTasks with HasOnnxModel {
+
+  /** Compare every fsim layer of this example with the NumPy reference, bit
+    * for bit, including the pre-rescale convolution accumulators.
+    *
+    * Reads the cached compile, reference and [[layerDumps]]; always runs the
+    * comparison. Fails on any mismatched or missing layer.
+    */
+  def compareLayers() = Task.Command {
+    compiler
+      .runner()
+      .runCompareLayers(onnxPath().path, configPath, compile().path,
+                        reference().path, layerDumps().path)
+  }
+}
+
+trait VtaPipelineModule
+    extends VitisTasks
+    with PostSynthTasks
+    with LayerCompareTasks
+    with HasOnnxModel
