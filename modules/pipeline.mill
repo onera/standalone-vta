@@ -874,17 +874,6 @@ trait PostSynthTasks extends LayerDumpTasks with HasFpgaBoard {
   }
 }
 
-/** The whole per-(model, config) pipeline: compile, simulate, generate the
-  * baremetal headers, create a Vitis workspace, check the gate-level netlist.
-  *
-  * Mix this in and supply `configKey`, `modelKey` and `onnxRoot`; everything
-  * else follows. `VitisTasks` and `PostSynthTasks` between them already extend
-  * the rest of the chain (BaremetalTasks -> LayerDumpTasks -> SimTasks ->
-  * HasCompilableModel), so naming those two pulls in every task trait in this
-  * file. `HasOnnxModel` is named on top because the simulator tasks hang off
-  * the front-end agnostic `HasCompilableModel`: this is the pipeline for an
-  * ONNX model, so it is what supplies the front end.
-  */
 /** The layer-by-layer check against the NumPy reference engine.
   *
   * Needs both the ONNX model (the NumPy engine runs it) and the per-layer fsim
@@ -906,6 +895,17 @@ trait LayerCompareTasks extends LayerDumpTasks with HasOnnxModel {
   }
 }
 
+/** The whole per-(model, config) pipeline: compile, simulate, generate the
+  * baremetal headers, create a Vitis workspace, check the gate-level netlist.
+  *
+  * Mix this in and supply `configKey`, `modelKey` and `onnxRoot`; everything
+  * else follows. `VitisTasks` and `PostSynthTasks` between them already extend
+  * the rest of the chain (BaremetalTasks -> LayerDumpTasks -> SimTasks ->
+  * HasCompilableModel), so naming those two pulls in every task trait in this
+  * file. `HasOnnxModel` is named on top because the simulator tasks hang off
+  * the front-end agnostic `HasCompilableModel`: this is the pipeline for an
+  * ONNX model, so it is what supplies the front end.
+  */
 trait VtaPipelineModule
     extends VitisTasks
     with PostSynthTasks

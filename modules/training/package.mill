@@ -2,6 +2,7 @@ package build.modules.training
 
 import mill.*
 import mill.api.Args
+import mill.api.BuildCtx
 
 /** Quantization-aware training and QLinear ONNX export (Python, PyTorch).
   *
@@ -14,6 +15,14 @@ object `package` extends Module {
     */
   def python: os.Shellable = Seq("pixi", "run", "-e", "training", "python")
 
+  def train(args: Args) = Task.Command {
+    os.proc(python,"-m","modules.training.train",args.value).call(
+        cwd = BuildCtx.workspaceRoot,
+        env = Task.env,
+        stdout = os.Inherit,
+        stderr = os.Inherit
+    )
+  }
   /** Run the training tests (`modules/training/tests`) with pytest.
     *
     * Always runs, in the `training` pixi env (first use downloads PyTorch);
