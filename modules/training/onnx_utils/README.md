@@ -284,7 +284,7 @@ to avoid hiding the conversion under runtime fusion:
 
 ```bash
 pixi run -e training python -m pytest -p no:rerunfailures \
-  tests/training/test_onnx_conversion_semantics.py \
+  modules/training/tests/test_onnx_conversion_semantics.py \
   --basetemp=compiler_output/pytest_onnx_conversion -q
 ```
 

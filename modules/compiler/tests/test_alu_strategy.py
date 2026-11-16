@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 
-VTA_COMPILER_DIR = Path(__file__).parents[2] / "modules" / "compiler" / "vta_compiler"
+VTA_COMPILER_DIR = Path(__file__).parents[1] / "vta_compiler"
 sys.path.insert(0, str(VTA_COMPILER_DIR))
 
 from matrix_partitioning.alu_strategies import alu_strategy  # noqa: E402

@@ -109,8 +109,8 @@ model that fsim or the board evaluates differently.
 
 ```bash
 pixi run python -m unittest \
-  modules.compiler.reference_computation.test_quantized_arithmetic \
-  modules.compiler.reference_computation.test_compare_layers -v
+  modules.compiler.tests.test_quantized_arithmetic \
+  modules.compiler.tests.test_compare_layers -v
 pixi run make -C modules/fpga/software test-cpu-ops
 pixi run ./mill modules.fpga.software.test   # concat descriptor generation
 pixi run python modules/compiler/reference_computation/compare_layers.py \

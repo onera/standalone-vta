@@ -132,10 +132,10 @@ exit status.
 
 ```bash
 pixi run -e training python -m pytest -p no:rerunfailures \
-  tests/training/test_quantization.py \
-  tests/training/test_trainer.py \
-  tests/training/test_onnx_verification.py \
-  tests/training/test_onnx_conversion.py -q
+  modules/training/tests/test_quantization.py \
+  modules/training/tests/test_trainer.py \
+  modules/training/tests/test_onnx_verification.py \
+  modules/training/tests/test_onnx_conversion.py -q
 ```
 
 The checks cover enabled fake quantization, gradient propagation and optimizer

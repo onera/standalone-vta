@@ -256,7 +256,7 @@ It does so by placing the carried destinations first in the closing step's
 expects them.
 
 The focused regression tests are in
-[`tests/compiler/test_alu_strategy.py`](../../../../tests/compiler/test_alu_strategy.py).
+[`modules/compiler/tests/test_alu_strategy.py`](../../tests/test_alu_strategy.py).
 
 ## Correctness considerations
 
