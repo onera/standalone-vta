@@ -1,7 +1,8 @@
 # Quantization-Aware Training
 
 This package trains PyTorch models with PT2E Quantization-Aware Training (QAT),
-exports quantized ONNX graphs, and connects them to the standalone VTA compiler.
+exports quantized ONNX graphs in the QLinear form the standalone VTA compiler
+consumes.
 Supported architectures are LeNet5, VGG16, ResNet18, and GoogLeNet.
 
 ## Run the pipeline
@@ -12,7 +13,7 @@ For a short CPU run with LeNet5 and FashionMNIST:
 ```bash
 pixi run -e training python -m modules.training.train \
   --config modules/training/configs/lenet5.yaml \
-  --device cpu --epochs 1 --max-steps-per-epoch 3 --skip-vta
+  --device cpu --epochs 1 --max-steps-per-epoch 3
 ```
 
 The first run may download the dataset. Command-line options override the YAML
@@ -29,11 +30,26 @@ By default, outputs are written to `training_output/<model_name>/`:
 | --- | --- |
 | `config.yaml` | Effective training configuration |
 | `q_model_state_dict.pth` | Converted model state dictionary |
-| `vta_cnn_qdq.onnx` | ONNX graph with quantize/dequantize operations |
-| `vta_cnn_qlinear.onnx` | Graph converted to QLinear operators for the compiler |
+| `<model>_qdq.onnx` | ONNX graph with quantize/dequantize operations |
+| `<model>_qlinear.onnx` | Graph converted to QLinear operators for the compiler |
 
-`--skip-onnx-verify` skips output comparisons with ONNX Runtime. Without
-`--skip-vta`, the pipeline also invokes VTA compilation and simulation.
+`<model>` is the lowercased model name (`lenet5`, `vgg16`, ...).
+`--skip-onnx-verify` skips output comparisons with ONNX Runtime.
+
+## Running the exported model on VTA
+
+Training stops at the QLinear ONNX. Compiling it, simulating it and checking
+the result against ONNX Runtime is the Mill pipeline's job, and the end of a
+training run logs the exact command:
+
+```bash
+pixi run ./mill -Dvta.onnx.file=training_output/LeNet5/lenet5_qlinear.onnx default.fsim
+pixi run ./mill -Dvta.onnx.file=training_output/LeNet5/lenet5_qlinear.onnx default.vsim
+```
+
+The file's basename (`lenet5_qlinear`) is the model key of `run[...]`, so each
+trained model keeps its own cached compile and simulator results. See
+[`MILL.md`](../../MILL.md) for the other pipeline tasks (baremetal, board).
 
 ## Quantization configuration
 
@@ -125,8 +141,7 @@ in interactive terminals only.
 
 ONNX comparison reports the sample count, accuracies, output differences and
 prediction agreement. These metrics are informational; no numerical acceptance
-threshold is applied. VTA compilation or execution failures produce a nonzero
-exit status.
+threshold is applied.
 
 ## Regression tests
 

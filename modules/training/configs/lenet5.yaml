@@ -8,5 +8,4 @@ learning_rate: 0.001
 seed: 42
 device: null
 output_dir: null
-skip_vta: false
 skip_onnx_verify: false

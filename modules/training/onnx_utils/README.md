@@ -25,7 +25,7 @@ from modules.training.onnx_utils import convert_qdq_to_qlinear_onnx
 output = Path("compiler_output/onnx_conversion/lenet5_qlinear.onnx")
 output.parent.mkdir(parents=True, exist_ok=True)
 convert_qdq_to_qlinear_onnx(
-    "training_output/LeNet5/vta_cnn_qdq.onnx", str(output)
+    "training_output/LeNet5/lenet5_qdq.onnx", str(output)
 )
 onnx.checker.check_model(onnx.load(output), full_check=True)
 PY

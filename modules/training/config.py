@@ -20,7 +20,6 @@ class TrainingConfig:
     seed: int = 42
     device: Optional[str] = None
     output_dir: Optional[str] = None
-    skip_vta: bool = False
     skip_onnx_verify: bool = False
 
     def __post_init__(self) -> None:
@@ -67,7 +66,7 @@ class TrainingConfig:
 def parse_args() -> TrainingConfig:
     """Parses command line arguments into a TrainingConfig object, supporting YAML config loading and CLI overrides."""
     parser = argparse.ArgumentParser(
-        description="Standalone-VTA Training, Quantization (PT2E), ONNX Conversion & VTA Simulation Pipeline."
+        description="Standalone-VTA Training, Quantization (PT2E) and QLinear ONNX Export Pipeline."
     )
     parser.add_argument(
         "--config", type=str, default=None,
@@ -115,10 +114,6 @@ def parse_args() -> TrainingConfig:
         help="Custom output directory to save models and ONNX artifacts"
     )
     parser.add_argument(
-        "--skip-vta", action=argparse.BooleanOptionalAction, default=None,
-        help="Skip compilation and execution on VTA simulator"
-    )
-    parser.add_argument(
         "--skip-onnx-verify", action=argparse.BooleanOptionalAction, default=None,
         help="Skip ONNX Runtime verification step"
     )
@@ -158,8 +153,6 @@ def parse_args() -> TrainingConfig:
         cfg.device = args.device
     if args.output_dir is not None:
         cfg.output_dir = args.output_dir
-    if args.skip_vta is not None:
-        cfg.skip_vta = args.skip_vta
     if args.skip_onnx_verify is not None:
         cfg.skip_onnx_verify = args.skip_onnx_verify
 

@@ -119,13 +119,13 @@ The trained QLinear models can be checked individually with the same pipeline:
 
 ```bash
 pixi run python modules/compiler/reference_computation/compare_layers.py \
-  training_output/LeNet5/vta_cnn_qlinear.onnx
+  training_output/LeNet5/lenet5_qlinear.onnx
 pixi run python modules/compiler/reference_computation/compare_layers.py \
-  training_output/VGG16/vta_cnn_qlinear.onnx
+  training_output/VGG16/vgg16_qlinear.onnx
 pixi run python modules/compiler/reference_computation/compare_layers.py \
-  training_output/ResNet18/vta_cnn_qlinear.onnx
+  training_output/ResNet18/resnet18_qlinear.onnx
 pixi run python modules/compiler/reference_computation/compare_layers.py \
-  training_output/GoogLeNet/vta_cnn_qlinear.onnx
+  training_output/GoogLeNet/googlenet_qlinear.onnx
 ```
 
 The Python tests cover ties, saturation, non-zero zero-points, and every
@@ -144,7 +144,8 @@ the same hardware configuration used by the compilation pipeline.
 
 ### Validation evidence and limits
 
-The current `training_output/<model>/vta_cnn_qlinear.onnx` files were checked
+The trained QLinear models (exported at the time as
+`training_output/<model>/vta_cnn_qlinear.onnx`, now `<model>_qlinear.onnx`) were checked
 using `config/vta_config.json` (block size 16, 32-bit INP/WGT/ACC/OUT). Each
 successful run compares every logical output and every available convolution
 accumulator for the pipeline-generated input. This is an exact regression test
