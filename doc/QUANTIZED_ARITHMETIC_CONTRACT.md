@@ -108,11 +108,9 @@ model that fsim or the board evaluates differently.
 ## Validation
 
 ```bash
-pixi run python -m unittest \
-  modules.compiler.tests.test_quantized_arithmetic \
-  modules.compiler.tests.test_compare_layers -v
-pixi run make -C modules/fpga/software test-cpu-ops
-pixi run ./mill modules.fpga.software.test   # concat descriptor generation
+pixi run ./mill modules.compiler.test              # NumPy contract, compare_layers, ALU strategy
+pixi run ./mill modules.fpga.software.testCpuOps    # board CPU ops vs fsim
+pixi run ./mill modules.fpga.software.test          # concat descriptor generation
 pixi run python modules/compiler/reference_computation/compare_layers.py \
   examples/onnx/qyolo.onnx
 ```

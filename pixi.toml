@@ -51,6 +51,9 @@ fzf = "*"          # fzf-powered mill tab-completion (tools/completions/mill-com
 # --- Host / FPGA serial comms ---
 pyserial = ">=3.5"
 
+# --- Python tests (modules/<module>/tests, run by `./mill modules.<module>.test`) ---
+pytest = "<9"  # executorch 1.2.0 (training env) requires pytest<9
+
 # Linux-only tools (no win-64 conda-forge build). gawk is used by Vivado and the
 # `make help` target.
 [target.linux-64.dependencies]

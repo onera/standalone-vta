@@ -128,6 +128,26 @@ object `package` extends Module with SpotlessModule {
    */
   def python: os.Shellable = Seq("pixi", "run", "python")
 
+  /** Launch pytest on a module's test dir, from the workspace root (the tests
+    * import `modules.<module>...` and read repo-relative paths). Throws when a
+    * test fails. `env` is the caller's `Task.env`, so the client's environment
+    * reaches the tests as it does the compiler stages.
+    */
+  def pytest(
+    python: os.Shellable,
+    testDir: os.Path,
+    args: Seq[String],
+    env: Map[String, String]
+  ): Unit =
+    // no:cacheprovider: keep pytest from writing .pytest_cache into the repo.
+    os.proc(python, "-m", "pytest", "-p", "no:cacheprovider", testDir, args)
+      .call(
+        cwd = BuildCtx.workspaceRoot,
+        env = env,
+        stdout = os.Inherit,
+        stderr = os.Inherit
+      )
+
   /** The base every Scala/Chisel module in this build extends. */
   trait VtaScalaModule extends SbtModule with ScalafixModule {
 

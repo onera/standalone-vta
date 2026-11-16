@@ -38,7 +38,8 @@ check_irs: ## Run raw vta ir in both simulators on $CONFIG
 	@$(MILL) -k examples.ir[_,_].check
 
 tests: ## Run all test suites (slow ~20min)
-	@$(MILL) -k modules.hardware.test.unittest + modules.fpga.synthesis.test + modules.fpga.software.test
+	@$(MILL) -k modules.hardware.test.unittest + modules.fpga.synthesis.test + modules.fpga.software.test \
+		+ modules.compiler.test + modules.fpga.software.testCpuOps
 
 inspect: ## Run mill inspect on default target, pipe this in a pager (less,more,...)
 	@$(CMD) inspect default._

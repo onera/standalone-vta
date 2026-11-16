@@ -2,6 +2,7 @@ package build.modules.compiler
 
 import mill.*
 import mill.api.BuildCtx
+import mill.api.Args
 import os.Shellable
 
 /** The Python compiler: ONNX model -> VTA IR -> instruction/uop/data .bin
@@ -34,6 +35,17 @@ object `package` extends Module { m =>
   /** The python the compiler stages run under: whatever is first on PATH.
     */
   def python: Shellable = build.python
+
+  /** Run the compiler's Python tests (`modules/compiler/tests`) with pytest.
+    *
+    * Always runs, in the default pixi env; fails when a test fails.
+    *
+    * @param args
+    *   extra pytest flags, e.g. `-k alu -v`.
+    */
+  def test(args: Args) = Task.Command {
+    build.pytest(python, moduleDir / "tests", args.value, Task.env)
+  }
 
   /** The compiler stages as methods on a plain value, obtained from [[runner]].
     *

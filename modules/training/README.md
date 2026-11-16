@@ -131,16 +131,16 @@ exit status.
 ## Regression tests
 
 ```bash
-pixi run -e training python -m pytest -p no:rerunfailures \
-  modules/training/tests/test_quantization.py \
-  modules/training/tests/test_trainer.py \
-  modules/training/tests/test_onnx_verification.py \
-  modules/training/tests/test_onnx_conversion.py -q
+pixi run ./mill modules.training.test            # every test in modules/training/tests
+pixi run ./mill modules.training.test -k onnx    # extra arguments go to pytest
 ```
+
+The command runs pytest in the `training` pixi env (the first run downloads
+PyTorch). It is not part of `make tests`, which stays in the default env.
 
 The checks cover enabled fake quantization, gradient propagation and optimizer
 updates, conversion, and observer freezing/resumption over two epochs.
 The verification checks also cover truncated and empty test datasets.
 The ONNX conversion test checks artifact creation, not output equivalence.
-`-p no:rerunfailures` allows these tests to run in environments where that
-optional plugin's socket initialization is unavailable.
+The command passes `-p no:rerunfailures`, which allows these tests to run in
+environments where that optional plugin's socket initialization is unavailable.

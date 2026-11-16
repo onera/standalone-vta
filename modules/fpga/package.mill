@@ -324,6 +324,20 @@ object `package` extends Module {
     def mvnDeps = Seq(mvn"com.github.scopt::scopt:4.1.0")
     def moduleDeps = Seq(build.modules.hardware)
 
+    /** Build and run the host test of the PS CPU ops against fsim's reference.
+      *
+      * The Makefile's `test-cpu-ops` (real driver/src/vta_cpu_ops.cc, host
+      * stubs), built into this task's dest. Always runs; fails on a mismatch.
+      */
+    def testCpuOps() = Task.Command {
+      // TEST_BUILD keeps the binary out of the package dir (Mill hashes those).
+      os.proc(
+        "pixi", "run", "make", "-C", moduleDir, "test-cpu-ops",
+        s"TEST_BUILD=${Task.dest}"
+      ).call(env = Task.env, stdout = os.Inherit, stderr = os.Inherit)
+      ()
+    }
+
     /** Generate the baremetal PS headers (nn_exec_plan.h, nn_ddr_map.h,
       * vta_hw_config.h) from a compiler_output dir, for the active config.
       *
