@@ -101,8 +101,11 @@ object `package` extends Module { m =>
     ): Unit = {
       val directArgs =
         if (directConv)
-          Seq("--direct-conv", "--direct-conv-max-work",
-              directConvMaxWork.toString)
+          Seq(
+            "--direct-conv",
+            "--direct-conv-max-work",
+            directConvMaxWork.toString
+          )
         else Seq.empty
       exec(
         nnCompilerMain,
@@ -138,8 +141,15 @@ object `package` extends Module { m =>
       foldInpZp: Boolean = false
     ): os.Path = {
       os.makeDir.all(dest)
-      nnCompile(onnx, config, dest, directConv, directConvMaxWork, aliasInp,
-                foldInpZp)
+      nnCompile(
+        onnx,
+        config,
+        dest,
+        directConv,
+        directConvMaxWork,
+        aliasInp,
+        foldInpZp
+      )
       vtaCompile(config, dest)
       dest
     }

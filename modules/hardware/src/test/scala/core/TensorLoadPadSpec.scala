@@ -79,10 +79,10 @@ class TensorLoadPadSpec extends AnyFlatSpecSim {
 
   /** Run one padded strided INP load and assert the whole scratchpad matrix.
     *
-    * DRAM row r starts at tensor `r * xstride`; the scratchpad matrix is
-    * (ysize + ypad0 + ypad1) rows x (xsize + xpad0 + xpad1) cols, row-major
-    * from slot `sramBase`. Interior cell (r, c) holds DRAM tensor
-    * `r * xstride + c`; every border cell is zero.
+    * DRAM row r starts at tensor `r * xstride`; the scratchpad matrix is (ysize
+    * + ypad0 + ypad1) rows x (xsize + xpad0 + xpad1) cols, row-major from slot
+    * `sramBase`. Interior cell (r, c) holds DRAM tensor `r * xstride + c`;
+    * every border cell is zero.
     */
   private def runPadCase(
     ysize: Int,
@@ -118,8 +118,19 @@ class TensorLoadPadSpec extends AnyFlatSpecSim {
     c.clock.step(2)
 
     c.io.inst.poke(
-      memInsn(0, 2, ysize, xsize, xstride, ypad0, ypad1, xpad0, xpad1,
-        sramBase, 0).U
+      memInsn(
+        0,
+        2,
+        ysize,
+        xsize,
+        xstride,
+        ypad0,
+        ypad1,
+        xpad0,
+        xpad1,
+        sramBase,
+        0
+      ).U
     )
     c.io.start.poke(true.B)
     c.clock.step()
@@ -208,22 +219,51 @@ class TensorLoadPadSpec extends AnyFlatSpecSim {
   }
 
   it should "border-fill and interior-load a symmetric 1-tensor pad (contiguous stride)" in {
-    runPadCase(ysize = 2, xsize = 2, xstride = 2,
-      ypad0 = 1, ypad1 = 1, xpad0 = 1, xpad1 = 1)
+    runPadCase(
+      ysize = 2,
+      xsize = 2,
+      xstride = 2,
+      ypad0 = 1,
+      ypad1 = 1,
+      xpad0 = 1,
+      xpad1 = 1
+    )
   }
 
   it should "handle asymmetric x/y padding" in {
-    runPadCase(ysize = 3, xsize = 2, xstride = 2,
-      ypad0 = 2, ypad1 = 1, xpad0 = 1, xpad1 = 3)
+    runPadCase(
+      ysize = 3,
+      xsize = 2,
+      xstride = 2,
+      ypad0 = 2,
+      ypad1 = 1,
+      xpad0 = 1,
+      xpad1 = 3
+    )
   }
 
   it should "handle a non-contiguous row stride (im2row-shaped gather)" in {
-    runPadCase(ysize = 3, xsize = 2, xstride = 5,
-      ypad0 = 1, ypad1 = 1, xpad0 = 2, xpad1 = 1)
+    runPadCase(
+      ysize = 3,
+      xsize = 2,
+      xstride = 5,
+      ypad0 = 1,
+      ypad1 = 1,
+      xpad0 = 2,
+      xpad1 = 1
+    )
   }
 
   it should "load into a nonzero sram base" in {
-    runPadCase(ysize = 2, xsize = 2, xstride = 2,
-      ypad0 = 1, ypad1 = 1, xpad0 = 1, xpad1 = 1, sramBase = 64)
+    runPadCase(
+      ysize = 2,
+      xsize = 2,
+      xstride = 2,
+      ypad0 = 1,
+      ypad1 = 1,
+      xpad0 = 1,
+      xpad1 = 1,
+      sramBase = 64
+    )
   }
 }

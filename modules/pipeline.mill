@@ -90,17 +90,21 @@ trait HasOnnxModel extends HasCompilableModel {
     val compOut = Task.dest
     compiler
       .runner()
-      .compileModel(onnxPath().path, configPath, compOut,
-                    directConv = directConv(),
-                    directConvMaxWork = directConvMaxWork(),
-                    aliasInp = aliasInp(),
-                    foldInpZp = foldInpZp())
+      .compileModel(
+        onnxPath().path,
+        configPath,
+        compOut,
+        directConv = directConv(),
+        directConvMaxWork = directConvMaxWork(),
+        aliasInp = aliasInp(),
+        foldInpZp = foldInpZp()
+      )
     PathRef(compOut, quick = true)
   }
 
   /** Lower convolutions with the direct GEMM-loop-nest lowering rather than a
-    * GEMM over a CPU-built im2row matrix, from -Dvta.direct.conv (default
-    * off). A Task.Input, so flipping it invalidates the compile.
+    * GEMM over a CPU-built im2row matrix, from -Dvta.direct.conv (default off).
+    * A Task.Input, so flipping it invalidates the compile.
     */
   def directConv = Task.Input {
     build.getVtaArg("vta.direct.conv").toLowerCase == "true"
@@ -347,9 +351,7 @@ trait LayerDumpTasks extends SimTasks {
     val expected = expectedInputBytes(compOut)
     val got = os.size(inPath)
     if (expected.exists(_ != got))
-      sys.error(
-        s"$inPath is $got bytes, but $modelKey expects ${expected.get}"
-      )
+      sys.error(s"$inPath is $got bytes, but $modelKey expects ${expected.get}")
 
     val refDir = Task.dest / "ref"
     os.makeDir.all(refDir)
@@ -360,8 +362,14 @@ trait LayerDumpTasks extends SimTasks {
       .runner()
       .launch(
         binary().path,
-        Seq("--comp-dir", compOut.toString, "--output", simOut.toString,
-            "--ref-dir", refDir.toString) ++ defaultSimFlags ++ flags
+        Seq(
+          "--comp-dir",
+          compOut.toString,
+          "--output",
+          simOut.toString,
+          "--ref-dir",
+          refDir.toString
+        ) ++ defaultSimFlags ++ flags
       )
 
     val produced = simOut / outputName
@@ -463,8 +471,8 @@ trait BaremetalTasks extends LayerDumpTasks {
     */
   // Writes into this task's dest, never the tracked modules/fpga/software/gen/ dir
   // that a Vitis build reads from: a cached task must not silently overwrite it.
-  /** Let a qadd/concat write straight into its 1x1 consumer's INP buffer,
-    * from -Dvta.alias.cpu.out (default off). Codegen only.
+  /** Let a qadd/concat write straight into its 1x1 consumer's INP buffer, from
+    * -Dvta.alias.cpu.out (default off). Codegen only.
     */
   def aliasCpuOut = Task.Input {
     build.getVtaArg("vta.alias.cpu.out").toLowerCase == "true"
@@ -588,8 +596,8 @@ trait VitisTasks extends BaremetalTasks with HasFpgaBoard {
     vitisApps(genBaremetal, args.value)()
   }
 
-  /** Add the app component for (runner, dataLoader) and build its ELF.
-    * Requires Vitis.
+  /** Add the app component for (runner, dataLoader) and build its ELF. Requires
+    * Vitis.
     */
   def buildVitisApp(runner: String, dataLoader: Option[String] = None) =
     Task.Command {
@@ -609,8 +617,8 @@ trait VitisTasks extends BaremetalTasks with HasFpgaBoard {
   private def vitisAppName(runner: String, dataLoader: Option[String]): String =
     dataLoader.fold(s"${modelKey}_$runner")(dl => s"${modelKey}_${runner}_$dl")
 
-  /** Program the bitstream and the ELF built by [[buildVitisApp]] over JTAG
-    * and start the app. Requires a JTAG connection and Vitis.
+  /** Program the bitstream and the ELF built by [[buildVitisApp]] over JTAG and
+    * start the app. Requires a JTAG connection and Vitis.
     */
   def flashBoard(runner: String, dataLoader: Option[String] = None) =
     Task.Command {
@@ -671,8 +679,10 @@ trait VitisTasks extends BaremetalTasks with HasFpgaBoard {
     */
   def appOpt = Task.Input {
     val v = build.getVtaArg("vta.app.opt")
-    require(Set("O0", "O1", "O2", "O3", "Os")(v),
-      s"vta.app.opt must be O0, O1, O2, O3 or Os, got '$v'")
+    require(
+      Set("O0", "O1", "O2", "O3", "Os")(v),
+      s"vta.app.opt must be O0, O1, O2, O3 or Os, got '$v'"
+    )
     v
   }
 
@@ -722,8 +732,8 @@ trait VitisTasks extends BaremetalTasks with HasFpgaBoard {
     Task.dest
   }
 
-  /** Run the uart com script. The run_nn_uart app must be running on the
-    * board: [[buildVitisApp]]("run_nn_uart", ...) then [[flashBoard]].
+  /** Run the uart com script. The run_nn_uart app must be running on the board:
+    * [[buildVitisApp]]("run_nn_uart", ...) then [[flashBoard]].
     */
   def runUart(
     @arg(doc = "port name (ex: /dev/tty0,COM1)") port: String,
@@ -881,8 +891,8 @@ trait PostSynthTasks extends LayerDumpTasks with HasFpgaBoard {
   */
 trait LayerCompareTasks extends LayerDumpTasks with HasOnnxModel {
 
-  /** Compare every fsim layer of this example with the NumPy reference, bit
-    * for bit, including the pre-rescale convolution accumulators.
+  /** Compare every fsim layer of this example with the NumPy reference, bit for
+    * bit, including the pre-rescale convolution accumulators.
     *
     * Reads the cached compile, reference and [[layerDumps]]; always runs the
     * comparison. Fails on any mismatched or missing layer.
@@ -890,8 +900,13 @@ trait LayerCompareTasks extends LayerDumpTasks with HasOnnxModel {
   def compareLayers() = Task.Command {
     compiler
       .runner()
-      .runCompareLayers(onnxPath().path, configPath, compile().path,
-                        reference().path, layerDumps().path)
+      .runCompareLayers(
+        onnxPath().path,
+        configPath,
+        compile().path,
+        reference().path,
+        layerDumps().path
+      )
   }
 }
 

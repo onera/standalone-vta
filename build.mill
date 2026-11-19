@@ -60,11 +60,11 @@ object `package` extends Module with SpotlessModule {
   /** Default VTA build arguments, overridable by passing -Dvta.*=<value> flags
     * to mill, or by running `./mill configure vta.*=<value>`.
     *
-    * Read from config/mill-defaults.properties rather than written here: a
-    * task is invalidated when the bytecode of a build method it calls changes,
-    * and every option read goes through [[getVtaArg]], so a Map literal here
-    * made adding an option re-run synthesis. watchValue re-resolves the build
-    * when the file changes.
+    * Read from config/mill-defaults.properties rather than written here: a task
+    * is invalidated when the bytecode of a build method it calls changes, and
+    * every option read goes through [[getVtaArg]], so a Map literal here made
+    * adding an option re-run synthesis. watchValue re-resolves the build when
+    * the file changes.
     */
   val defaultOpts: Map[String, String] = BuildCtx.watchValue {
     val props = new java.util.Properties()
@@ -73,7 +73,11 @@ object `package` extends Module with SpotlessModule {
     )
     try props.load(reader)
     finally reader.close()
-    props.stringPropertyNames().asScala.map(k => k -> props.getProperty(k)).toMap
+    props
+      .stringPropertyNames()
+      .asScala
+      .map(k => k -> props.getProperty(k))
+      .toMap
   }
 
   def getVtaArg(name: String) = sys.props.getOrElse(name, defaultOpts(name))
@@ -117,8 +121,10 @@ object `package` extends Module with SpotlessModule {
 
   def uartBaud: String = {
     val v = getVtaArg("vta.uart.baud")
-    require(v.nonEmpty && v.forall(_.isDigit) && v.toLong > 0,
-      s"vta.uart.baud must be a positive integer, got '$v'")
+    require(
+      v.nonEmpty && v.forall(_.isDigit) && v.toLong > 0,
+      s"vta.uart.baud must be a positive integer, got '$v'"
+    )
     v
   }
 
@@ -233,8 +239,8 @@ object `package` extends Module with SpotlessModule {
     def configSignature = Task.Input { configSig(configPath) }
 
     /** DRAM-side AXI width in bits, declared by this module's config JSON
-      * (`LOG_AXI_BITS`, absent meaning 64), so that the two widths are
-      * separate cross keys instead of overwriting one `synth.dest`.
+      * (`LOG_AXI_BITS`, absent meaning 64), so that the two widths are separate
+      * cross keys instead of overwriting one `synth.dest`.
       *
       * Still an Input even though [[configSignature]] already covers the file:
       * it records the width in out/.../axiBits.json, which is what makes a

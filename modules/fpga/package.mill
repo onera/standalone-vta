@@ -332,7 +332,12 @@ object `package` extends Module {
     def testCpuOps() = Task.Command {
       // TEST_BUILD keeps the binary out of the package dir (Mill hashes those).
       os.proc(
-        "pixi", "run", "make", "-C", moduleDir, "test-cpu-ops",
+        "pixi",
+        "run",
+        "make",
+        "-C",
+        moduleDir,
+        "test-cpu-ops",
         s"TEST_BUILD=${Task.dest}"
       ).call(env = Task.env, stdout = os.Inherit, stderr = os.Inherit)
       ()

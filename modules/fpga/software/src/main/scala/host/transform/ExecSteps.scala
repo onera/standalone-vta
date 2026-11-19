@@ -15,8 +15,8 @@ object ExecSteps {
     * of writing its own scratch region for that layer to then copy out of.
     *
     * A consumer qualifies on the same terms as the 1x1 INP alias, and its INP
-    * buffer must be exactly the size of the producer's output, since the CPU
-    * op writes nothing else. Only the first eligible consumer of a producer is
+    * buffer must be exactly the size of the producer's output, since the CPU op
+    * writes nothing else. Only the first eligible consumer of a producer is
     * retargeted; the others read that consumer's INP through their im2row.
     */
   def cpuOutRetargets(
@@ -96,15 +96,16 @@ object ExecSteps {
     // keeps a standalone rescale and OUT holds int8.
     def isReshapeConsumer(name: String): Boolean =
       !dep.aliases.contains(name) &&
-      dep.layers.get(name).exists { c =>
-        c.processor == "vta" && (
-          (c.reshapeInfo == "im2row" && !c.deps.headOption.contains("image")) ||
-            (c.reshapeInfo == "int32" &&
-              suffixToIdx
-                .get(name)
-                .exists(i => layers(i).mem("ACC").byteSize != 0L))
-        )
-      }
+        dep.layers.get(name).exists { c =>
+          c.processor == "vta" && (
+            (c.reshapeInfo == "im2row" && !c.deps.headOption
+              .contains("image")) ||
+              (c.reshapeInfo == "int32" &&
+                suffixToIdx
+                  .get(name)
+                  .exists(i => layers(i).mem("ACC").byteSize != 0L))
+          )
+        }
 
     // A direct convolution is never a fusion candidate. Fusing its rescale
     // into the consumer would leave its OUT as raw int32, but the relayout
@@ -115,9 +116,9 @@ object ExecSteps {
 
     dep.executionOrder.iterator.collect {
       case (_, "vta", pName)
-          if !isDirect(pName) && consumersOf.get(pName).exists(cs =>
-            cs.size == 1 && isReshapeConsumer(cs.head)
-          ) =>
+          if !isDirect(pName) && consumersOf
+            .get(pName)
+            .exists(cs => cs.size == 1 && isReshapeConsumer(cs.head)) =>
         pName
     }.toSet
   }
@@ -125,10 +126,7 @@ object ExecSteps {
   /** Violations of the conditions under which an applied alias may drop its
     * layer's im2row; empty when the plan is sound.
     */
-  def aliasViolations(
-    dep: DependencyInfo,
-    fused: Set[String]
-  ): Seq[String] =
+  def aliasViolations(dep: DependencyInfo, fused: Set[String]): Seq[String] =
     dep.aliases.toSeq.sorted.flatMap { case (consumer, producer) =>
       val cOpt = dep.layers.get(consumer)
       val pOpt = dep.layers.get(producer)
@@ -140,20 +138,26 @@ object ExecSteps {
           s"'$consumer' is aliased to '$producer', which is not in dependency.csv"
         ),
         // Only an im2row reads what the producer's OUT holds.
-        cOpt.filterNot(_.reshapeInfo == "im2row").map(c =>
-          s"'$consumer' is aliased but its reshape is '${c.reshapeInfo}'," +
-            s" not im2row"
-        ),
+        cOpt
+          .filterNot(_.reshapeInfo == "im2row")
+          .map(c =>
+            s"'$consumer' is aliased but its reshape is '${c.reshapeInfo}'," +
+              s" not im2row"
+          ),
         // The aliased producer must be the one the im2row would read.
-        cOpt.filterNot(_.deps == Seq(producer)).map(c =>
-          s"'$consumer' is aliased to '$producer' but its inputs are" +
-            s" ${c.deps.mkString("[", ", ", "]")}"
-        ),
+        cOpt
+          .filterNot(_.deps == Seq(producer))
+          .map(c =>
+            s"'$consumer' is aliased to '$producer' but its inputs are" +
+              s" ${c.deps.mkString("[", ", ", "]")}"
+          ),
         // With a run-time zero point the im2row is not a copy.
-        cOpt.filter(_.offsetA != 0).map(c =>
-          s"'$consumer' is aliased but carries offsetA=${c.offsetA};" +
-            s" its im2row is not a plain copy"
-        ),
+        cOpt
+          .filter(_.offsetA != 0)
+          .map(c =>
+            s"'$consumer' is aliased but carries offsetA=${c.offsetA};" +
+              s" its im2row is not a plain copy"
+          ),
         // A rescale fused into the dropped im2row would leave int32 in OUT.
         Option.when(fused.contains(producer))(
           s"'$consumer' is aliased to '$producer', whose rescale is still" +
@@ -165,8 +169,8 @@ object ExecSteps {
   /** The full ordered exec-step list. `kind` is one of: format_input, im2row,
     * int32_chain, vta, rescale, qadd, concat, dequant, quant, convtranspose,
     * unsupported. Pre-step inclusion uses the SAME guards as genExecPlanHeader
-    * (suffixToIdx membership; int32 needs ACC byteSize > 0). A `rescale` step is
-    * emitted after a VTA layer only when its rescale is not fused into a
+    * (suffixToIdx membership; int32 needs ACC byteSize > 0). A `rescale` step
+    * is emitted after a VTA layer only when its rescale is not fused into a
     * downstream reshape (see [[fusedRescaleProducers]]).
     */
   def of(

@@ -166,14 +166,24 @@ private[exporters] object HeaderRender {
     // rescale fields; Im2Row carries rescale_scale / rescale_offset last.
     val (comment, tag, member, namePrefix, tail) = s.kind match {
       case ReshapeKind.FormatInput =>
-        ("format_input for", "NN_STEP_FORMAT_INPUT", ".format_input", "format_",
-         s", ${s.padValueA}")
+        (
+          "format_input for",
+          "NN_STEP_FORMAT_INPUT",
+          ".format_input",
+          "format_",
+          s", ${s.padValueA}"
+        )
       case ReshapeKind.Im2Row =>
         // src_layout is spelled out rather than left to the aggregate's zero
         // fill because pad_value sits behind it.
-        ("im2row for", "NN_STEP_IM2ROW", ".im2row", "im2row_",
-         s", ${PyFmt.float(s.rescaleScale)}f, ${s.rescaleOffset}, " +
-           s"NN_LAYOUT_BLOCKED, ${s.padValueA}")
+        (
+          "im2row for",
+          "NN_STEP_IM2ROW",
+          ".im2row",
+          "im2row_",
+          s", ${PyFmt.float(s.rescaleScale)}f, ${s.rescaleOffset}, " +
+            s"NN_LAYOUT_BLOCKED, ${s.padValueA}"
+        )
     }
     s"""
        |    /* $comment ${s.layer} */
@@ -194,7 +204,8 @@ private[exporters] object HeaderRender {
        |    /* relayout ($dir) for ${s.layer} */
        |    { NN_STEP_RELAYOUT, "relayout_${suffix}_${s.layer}", { .relayout = {
        |        ${Model.hex32(s.srcAddr)}, ${Model.hex32(s.dstAddr)},
-       |        ${s.nRows}u, ${s.nCh}u, ${blockSize}u, ${if (s.toFlat) 1 else 0}u,
+       |        ${s.nRows}u, ${s.nCh}u, ${blockSize}u, ${if (s.toFlat) 1
+      else 0}u,
        |        ${s.offsetA}
        |    } } }""".stripMargin
   }
