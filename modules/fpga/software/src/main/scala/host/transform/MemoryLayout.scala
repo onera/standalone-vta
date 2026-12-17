@@ -33,9 +33,16 @@ object MemoryLayout {
     suffixToIdx: Map[String, Int],
     cpuOut: Map[String, Long]
   ): Long = {
-    suffixToIdx.get(layerName) match {
-      case Some(idx) => ddrBase + layers(idx).mem("OUT").offset
-      case None      => cpuOut.getOrElse(layerName, 0L)
+    // cpuOut first: a direct convolution is a VTA layer that nonetheless
+    // publishes its result from a scratch buffer, because its own OUT is in
+    // the flat layout and the relayout post-step converts it out of there.
+    cpuOut.get(layerName) match {
+      case Some(addr) => addr
+      case None =>
+        suffixToIdx.get(layerName) match {
+          case Some(idx) => ddrBase + layers(idx).mem("OUT").offset
+          case None      => 0L
+        }
     }
   }
 
@@ -73,16 +80,53 @@ object MemoryLayout {
     val initAlloc =
       rawPhys + math.max(alignPage(rawSize), PAGE)
 
+    // CPU ops writing into a VTA layer's INP need no scratch region.
+    val retarget = ExecSteps.cpuOutRetargets(dep, layers, suffixToIdx)
+
     val (cpuOut, allocPtr, cpuScratch) =
       dep.executionOrder.foldLeft(
         (Map.empty[String, Long], initAlloc, Vector.empty[(String, Long, Long)])
       ) { case ((cpuOut, allocPtr, cpuScratch), (_, processor, layerName)) =>
         // dequant/convtranspose produce a CPU-allocated float* (the run_nn
         // float_buf), not a DDR buffer, so they need no DDR output address.
-        if (Set("vta", "dequant", "convtranspose").contains(processor)) {
+        if (Set("dequant", "convtranspose").contains(processor)) {
           (cpuOut, allocPtr, cpuScratch)
+        } else if (processor == "vta") {
+          // A direct convolution stores its OUT flat, and everything
+          // downstream reads block-tiled. Its relayout post-step converts into
+          // this scratch, which is what outAddr then hands to consumers - a
+          // permutation cannot be done in place.
+          dep.layers.get(layerName) match {
+            case Some(ld) if ld.reshapeInfo == "direct" =>
+              // Block-tiled, so both dims are padded to the block.
+              val chPad =
+                ((ld.outCh.toLong + blockSize - 1) / blockSize) * blockSize
+              val rowPad =
+                ((ld.outH.toLong * ld.outW + blockSize - 1) / blockSize) * blockSize
+              val nBytes = chPad * rowPad
+              println(
+                s"[gen] relayout scratch alloc: $layerName -> " +
+                  s"${Model.hex32(allocPtr)} ($nBytes bytes)"
+              )
+              (
+                cpuOut + (layerName -> allocPtr),
+                allocPtr + alignPage(nBytes),
+                cpuScratch :+ ((layerName, allocPtr, nBytes))
+              )
+            case _ => (cpuOut, allocPtr, cpuScratch)
+          }
         } else {
           dep.layers.get(layerName) match {
+            case Some(_) if retarget.contains(layerName) =>
+              val consumer = retarget(layerName)
+              val addr =
+                ddrBase + layers(suffixToIdx(consumer)).mem("INP").offset
+              println(
+                s"[gen] CPU out retargeted: $layerName -> $consumer INP at " +
+                  s"${Model.hex32(addr)} (no scratch, im2row dropped)"
+              )
+              (cpuOut + (layerName -> addr), allocPtr, cpuScratch)
+
             case Some(ld)
                 if Set("qadd", "concat", "quant").contains(processor) =>
               // A CPU op's compact int8 output is never written straight into a
@@ -224,6 +268,14 @@ object MemoryLayout {
     goldenDir: String,
     baseTop: Long
   ): (Seq[Model.LayerInfo], Long) = {
+    val cpuWritesInp: String => Boolean = {
+      val targets = ExecSteps
+        .cpuOutRetargets(depInfo, layers, Model.suffixToIdx(layers))
+        .values
+        .toSet
+      targets.contains
+    }
+
     // Thread the page-aligned allocation pointer through the layers with a fold
     // (was a `var` mutated inside `map`). Per layer the golden OUT region is
     // allocated before the golden IN region, matching the old order.
@@ -266,7 +318,11 @@ object MemoryLayout {
           // Golden input - copied into inDstAddr before the layer runs.
           val inFile = Model.refInputPath(goldenDir, suffix)
           val (inRefFile, inRefAddr, inRefSize, ptrAfterIn) =
-            if (Model.isFile(inFile)) {
+            if (depInfo.aliases.contains(suffix) || cpuWritesInp(suffix)) {
+              // An aliased or CPU-written INP is overwritten before the layer
+              // runs; the producer's output check covers it.
+              ("", 0L, 0L, ptrAfterOut)
+            } else if (Model.isFile(inFile)) {
               val size = os.size(os.Path(inFile, os.pwd))
               if (size > dstBuf.byteSize)
                 println(

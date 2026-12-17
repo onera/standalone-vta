@@ -63,6 +63,10 @@ object CompilerOutputModel {
     offsetC: Int,
     scaleC: Double,
     scale: Double,
+    /** Value of a spatially padded input position (`pad_values.csv`): the
+      * zero point once it is folded into the bias, else 0.
+      */
+    padValueA: Int,
     nbInp: Int,
     deps: Seq[String]
   )
@@ -72,6 +76,8 @@ object CompilerOutputModel {
     layers: Map[String, LayerDependency],
     imageH: Int,
     imageW: Int,
-    outputLayer: String
+    outputLayer: String,
+    /** Consumer layer -> producer whose OUT its INP reads (`aliases.csv`). */
+    aliases: Map[String, String] = Map.empty
   )
 }
