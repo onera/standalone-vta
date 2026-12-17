@@ -35,7 +35,8 @@ struct StepTimer {
   std::uint32_t elapsed_us() const {
     XTime now;
     XTime_GetTime(&now);
-    // Scale before dividing: COUNTS_PER_SECOND need not be a whole number of MHz.
+    // Scale before dividing: COUNTS_PER_SECOND need not be a whole number of
+    // MHz.
     return static_cast<std::uint32_t>(((now - start) * 1000000ull) /
                                       COUNTS_PER_SECOND);
   }
@@ -194,10 +195,8 @@ float *run_nn(std::uintptr_t vcr_base, const NnExecStep *steps,
 
     case NN_STEP_CONCAT:
       run_concat(s.concat);
-      Xil_DCacheFlushRange(
-          static_cast<UINTPTR>(s.concat.out),
-          static_cast<INTPTR>(s.concat.n_rows * s.concat.n_ch_per_inp *
-                              static_cast<std::uint32_t>(s.concat.nb_inp)));
+      Xil_DCacheFlushRange(static_cast<UINTPTR>(s.concat.out),
+                           static_cast<INTPTR>(concat_out_elems(s.concat)));
       break;
 
     case NN_STEP_DEQUANT:

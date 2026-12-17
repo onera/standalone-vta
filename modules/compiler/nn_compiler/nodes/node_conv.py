@@ -396,7 +396,9 @@ def node_conv(node, param={}, node_mapping={}, node_info={}, filename='',
         "output_shape": out_tensor_shape,
         "offsetC": C_zp,
         "scaleC": C_scale,
-        "rescaling": (A_scale * B_scale)/C_scale
+        "rescaling": np.float32(
+            (np.float32(A_scale) * np.float32(B_scale)) / np.float32(C_scale)
+        )
     })
 
     return vta_ir, node_info
@@ -493,7 +495,9 @@ def _direct_conv_ir(filename, nc, nh, nw, mc, fh, fw, sh, sw, ph, pw,
         "output_shape": out_tensor_shape,
         "offsetC": C_zp,
         "scaleC": C_scale,
-        "rescaling": (A_scale * B_scale) / C_scale,
+        "rescaling": np.float32(
+            (np.float32(A_scale) * np.float32(B_scale)) / np.float32(C_scale)
+        ),
         "direct_conv_work": work,
     })
 
@@ -749,7 +753,9 @@ def node_mulconstant(node, param={}, node_mapping={}, node_info={}, filename='',
                     if (shape != 1):
                         raise Exception(f"ERROR (in {filename}): Wrong shape ({shape} when 1 is expected)! \n")
                 isScalarGet = j
-                scalar = np.asarray(param[inp['name']]).reshape(-1)[0]
+                # ONNX initializers export 0D scalars as 1D tensors (e.g., shape [1] with value [88]).
+                # Note: Only single-element scalars are supported for MulConstant (per-channel broadcasting is not supported).
+                scalar = int(np.asarray(param[inp['name']]).item())
 
             # Error on the shape
             else:
@@ -763,6 +769,14 @@ def node_mulconstant(node, param={}, node_mapping={}, node_info={}, filename='',
 
     # Get the attributes
     # ---
+    if isInpGet < 0 or isScalarGet < 0:
+        raise ValueError(
+            f"ERROR (in {filename}): embedded QLinearMul requires exactly "
+            "one dynamic tensor and one scalar initializer."
+        )
+    if np.asarray(C_scale, dtype=np.float32).item() == 0.0:
+        raise ValueError(f"ERROR (in {filename}): output scale cannot be zero.")
+
     nc = inp_tensor_shape[1]
     nh = inp_tensor_shape[2]
     nw = inp_tensor_shape[3]
@@ -838,7 +852,7 @@ def node_mulconstant(node, param={}, node_mapping={}, node_info={}, filename='',
         "LOAD": {
             "INP": ["A"]
         },
-        "GEMM": ["C", "A", int( scalar )],
+        "GEMM": ["C", "A", scalar],
         "STORE": {
             "C": ["C"]
         }
@@ -873,7 +887,9 @@ def node_mulconstant(node, param={}, node_mapping={}, node_info={}, filename='',
         "output_shape": out_tensor_shape,
         "offsetC": C_zp,
         "scaleC": C_scale,
-        "rescaling": (A_scale * B_scale)/C_scale
+        "rescaling": np.float32(
+            (np.float32(A_scale) * np.float32(B_scale)) / np.float32(C_scale)
+        )
     })
 
     return vta_ir, node_info

@@ -729,6 +729,26 @@ call it as their first statement.
 caches, program VCR registers, launch VTA, poll for completion, and invalidate
 the output cache.
 
+The arithmetic in `vta_cpu_ops.cc` is the authoritative implementation of the
+project's [bit-exact quantized arithmetic contract](../../../doc/QUANTIZED_ARITHMETIC_CONTRACT.md).
+The host `test-cpu-ops` target compiles this real driver source and checks it
+against fsim, including QAdd, concat, quantize/dequantize and accumulator
+rescaling edge cases.
+
+LeNet-5 has also been validated on FPGA by the project maintainer. The trained
+VGG16, ResNet-18, and GoogLeNet models have passed host NumPy/fsim comparisons;
+those results do not establish board validation. See the contract's validation
+table for the tested inputs, coverage, and hardware-validation limits.
+
+`NnConcatStep` carries per-branch `channels[4]` alongside the row padding
+(`n_rows`, `n_rows_valid`, `compact_mask`) and the layout. The kernel supports
+unequal channels and partial blocks, including short-row MaxPool sources; it
+excludes input padding and keeps output padding at zero. Generation,
+buffer-fit checks, and cache flushing (`concat_out_elems()`) account for the
+full padded output. Regenerate `gen/` headers after updating this descriptor;
+older `nn_exec_plan.h` files are incompatible. The host CPU-op suite exercises
+both aligned and partial cases.
+
 ---
 
 ## Host tooling

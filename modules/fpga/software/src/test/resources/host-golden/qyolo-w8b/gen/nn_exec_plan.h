@@ -137,7 +137,9 @@ static const struct NnExecStep nn_exec_steps[NN_NUM_STEPS] = {
     /* step 11: concat */
     { NN_STEP_CONCAT, "QLinearConcat12", { .concat = {
         { 0x1FE81000u, 0x17E33000u, 0x00000000u, 0x00000000u },
-        0x1FF49000u, 25600u, 32u, 2,
+        0x1FF49000u, 25600u,
+        { 32u, 32u, 0u, 0u },
+        2,
         { 0.062041692435741425f, 0.06763303279876709f, 1.0f, 1.0f },
         { -128, -128, 0, 0 },
         0.06763303279876709f, -128, 16u,

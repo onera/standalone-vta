@@ -129,7 +129,8 @@ final case class ConcatStep(
   inpAddrs: Seq[Long],
   out: Long,
   nRows: Long,
-  nChPerInp: Int,
+  // Logical channels per branch, unpadded; the branches may differ.
+  channels: Seq[Int],
   nbInp: Int,
   scaleA: Double,
   scaleB: Double,

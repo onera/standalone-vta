@@ -8,6 +8,11 @@
 // dims, spatial padding (incl. asymmetric), strides, and nonzero zero-points.
 //
 // Oracles (all from cpu_functions.h):
+//   run_qadd       <-> qlinear_add
+//   run_concat     <-> qlinear_concat
+//   run_dequant    <-> dequantize_linear
+//   run_quant      <-> quantize_linear
+//   run_rescale    <-> rescaling
 //   run_im2row      <-> reshape(convert<inp>(block_src), ...)
 //   run_format_input<-> reshape(convert<inp>(data_formatting(raw_hwc)), ...)
 //   run_int32_chain  : no pad -> subtract_offset(convert<acc>(src))
@@ -16,8 +21,8 @@
 // The ops cast their uint32 DRAM-address fields to pointers, so two scratch
 // regions are mmap'd MAP_FIXED at low (32-bit-representable) addresses.
 //
-// Exercises the 32-bit datapath only (stub vta_hw_config.h: int32 elements);
-// the int8 datapath is out of scope here.
+// The VTA datapath stub uses int32 elements; CPU activations and quantized
+// operator outputs additionally exercise the compact int8 path.
 //
 // Build/run:  cd src/fpga/software && make test-cpu-ops
 
@@ -28,6 +33,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <random>
 #include <string>
 #include <sys/mman.h>
@@ -75,10 +81,10 @@ std::vector<std::int8_t> apply_rescale(const std::vector<std::int32_t> &s32,
                                        float scale, int roff) {
   std::vector<std::int8_t> out(s32.size());
   for (std::size_t i = 0; i < s32.size(); ++i) {
-    std::int64_t q = static_cast<std::int64_t>(std::nearbyint(
-                         static_cast<double>(s32[i]) *
-                         static_cast<double>(scale))) +
-                     roff;
+    std::int64_t q =
+        static_cast<std::int64_t>(std::nearbyint(static_cast<double>(s32[i]) *
+                                                 static_cast<double>(scale))) +
+        roff;
     out[i] = static_cast<std::int8_t>(q < -128 ? -128 : (q > 127 ? 127 : q));
   }
   return out;
@@ -99,6 +105,29 @@ void check(const std::string &name, const std::vector<std::int32_t> &ref) {
               mm ? "FAIL" : "PASS");
   if (mm)
     ++g_failures;
+}
+
+// Compare an int8 result at an explicit emulated DDR address.
+void check_i8_at(const std::string &name, const std::vector<std::int8_t> &ref,
+                 std::uintptr_t address) {
+  const auto *got = reinterpret_cast<const std::int8_t *>(address);
+  int mm = 0;
+  for (std::size_t i = 0; i < ref.size(); ++i) {
+    if (got[i] != ref[i]) {
+      if (mm < 3)
+        std::printf("    [%zu] got=%d exp=%d\n", i, static_cast<int>(got[i]),
+                    static_cast<int>(ref[i]));
+      ++mm;
+    }
+  }
+  std::printf("  %-44s ref=%-6zu mm=%-5d %s\n", name.c_str(), ref.size(), mm,
+              mm ? "FAIL" : "PASS");
+  if (mm)
+    ++g_failures;
+}
+
+void check_i8(const std::string &name, const std::vector<std::int8_t> &ref) {
+  check_i8_at(name, ref, kDst);
 }
 
 // Compare driver float output (at DST) against the reference vector.  The op
@@ -123,6 +152,212 @@ void check_f(const std::string &name, const std::vector<float> &ref) {
               ref.size(), mm, maxd, mm ? "FAIL" : "PASS");
   if (mm)
     ++g_failures;
+}
+
+// Float CPU ops use an explicitly ordered float32 contract, so require the
+// exact IEEE-754 bit pattern instead of a numerical tolerance.
+void check_f_bits(const std::string &name, const std::vector<float> &ref) {
+  const auto *got = reinterpret_cast<const float *>(kDst);
+  int mm = 0;
+  for (std::size_t i = 0; i < ref.size(); ++i) {
+    std::uint32_t got_bits = 0u, ref_bits = 0u;
+    std::memcpy(&got_bits, &got[i], sizeof(got_bits));
+    std::memcpy(&ref_bits, &ref[i], sizeof(ref_bits));
+    if (got_bits != ref_bits) {
+      if (mm < 3)
+        std::printf("    [%zu] got=%g (0x%08x) exp=%g (0x%08x)\n", i, got[i],
+                    got_bits, ref[i], ref_bits);
+      ++mm;
+    }
+  }
+  std::printf("  %-44s ref=%-6zu mm=%-5d %s\n", name.c_str(), ref.size(), mm,
+              mm ? "FAIL" : "PASS");
+  if (mm)
+    ++g_failures;
+}
+
+void test_qadd() {
+  constexpr int B = VTA_BLOCK_SIZE;
+  // Use one complete row block so all physical values are logical values. The
+  // separate layout tests cover partial spatial blocks.
+  std::vector<std::int8_t> flat_a(B * B), flat_b(B * B);
+  for (int i = 0; i < B * B; ++i) {
+    flat_a[i] = static_cast<std::int8_t>(-39 + i);
+    flat_b[i] = static_cast<std::int8_t>(26 - i);
+  }
+  auto blocked_a = data_formatting(flat_a, B, B, B, true);
+  auto blocked_b = data_formatting(flat_b, B, B, B, true);
+  const std::vector<int> shape = {1, B, B, 1};
+  const float sA = 0.011274928227066994f;
+  const float sB = 0.011537629179656506f;
+  const float sC = 0.01993020437657833f;
+  auto ref = qlinear_add(blocked_a, blocked_b, shape, shape, sA, -128, sB, -128,
+                         sC, -128, B);
+
+  auto *a = reinterpret_cast<std::int8_t *>(kSrc);
+  auto *b = reinterpret_cast<std::int8_t *>(kSrc + 0x100000u);
+  std::copy(blocked_a.begin(), blocked_a.end(), a);
+  std::copy(blocked_b.begin(), blocked_b.end(), b);
+  NnQaddStep st{};
+  st.inpA = static_cast<std::uint32_t>(kSrc);
+  st.inpB = static_cast<std::uint32_t>(kSrc + 0x100000u);
+  st.out = static_cast<std::uint32_t>(kDst);
+  st.n_elems = static_cast<std::uint32_t>(ref.size());
+  st.sA = sA;
+  st.sB = sB;
+  st.sC = sC;
+  st.zA = -128;
+  st.zB = -128;
+  st.zC = -128;
+  vta::run_qadd(st);
+  check_i8("qadd precomputed ratios (QYolo tie)", ref);
+}
+
+void test_concat() {
+  constexpr int B = VTA_BLOCK_SIZE;
+  constexpr int H = B;
+  std::vector<std::int8_t> flat_a(B * H), flat_b(B * H);
+  for (int i = 0; i < B * H; ++i) {
+    flat_a[i] = static_cast<std::int8_t>((i % 31) - 15);
+    flat_b[i] = static_cast<std::int8_t>(15 - (i % 29));
+  }
+  auto blocked_a = data_formatting(flat_a, H, B, B, true);
+  auto blocked_b = data_formatting(flat_b, H, B, B, true);
+  std::vector<std::vector<std::int8_t>> inputs = {blocked_a, blocked_b};
+  std::vector<std::vector<int>> shapes = {{1, B, H, 1}, {1, B, H, 1}};
+  std::vector<float> scales = {0.25f, 1.0f};
+  std::vector<std::int32_t> zps = {-3, 5};
+  auto ref = qlinear_concat(inputs, shapes, scales, zps, 0.5f, -1, 1, B);
+
+  std::copy(blocked_a.begin(), blocked_a.end(),
+            reinterpret_cast<std::int8_t *>(kSrc));
+  std::copy(blocked_b.begin(), blocked_b.end(),
+            reinterpret_cast<std::int8_t *>(kSrc + 0x100000u));
+  NnConcatStep st{};
+  st.inp[0] = static_cast<std::uint32_t>(kSrc);
+  st.inp[1] = static_cast<std::uint32_t>(kSrc + 0x100000u);
+  st.out = static_cast<std::uint32_t>(kDst);
+  st.n_rows = ru(H, B);
+  st.n_rows_valid = H;
+  st.channels[0] = B;
+  st.channels[1] = B;
+  st.nb_inp = 2;
+  st.scales[0] = scales[0];
+  st.scales[1] = scales[1];
+  st.zps[0] = zps[0];
+  st.zps[1] = zps[1];
+  st.out_scale = 0.5f;
+  st.out_zp = -1;
+  st.block = B;
+  vta::run_concat(st);
+  check_i8("concat per-branch precomputed multiplier", ref);
+}
+
+/** Checks channel repacking, partial row layouts, and physical output padding.
+ */
+void test_concat_unequal(const std::vector<int> &channels, int rows,
+                         bool mixed_layouts, std::mt19937 &rng) {
+  const int B = VTA_BLOCK_SIZE;
+  std::vector<std::vector<std::int8_t>> inputs;
+  std::vector<std::vector<int>> shapes;
+  std::vector<float> scales;
+  std::vector<std::int32_t> zps;
+  NnConcatStep st{};
+  st.out = static_cast<std::uint32_t>(kDst);
+  st.n_rows = ru(rows, B);
+  st.n_rows_valid = rows;
+  st.nb_inp = static_cast<int>(channels.size());
+  st.out_scale = 0.03125f;
+  st.out_zp = -7;
+  st.block = B;
+  for (std::size_t p = 0; p < channels.size(); ++p) {
+    const bool square = !mixed_layouts || p % 2 == 0;
+    auto logical = rand_i8(rows * channels[p], rng);
+    inputs.push_back(data_formatting(logical, rows, channels[p], B, square));
+    shapes.push_back({1, channels[p], rows, 1});
+    scales.push_back(0.011274928227066994f * static_cast<float>(p + 1));
+    zps.push_back(-11 + static_cast<int>(p) * 9);
+    const auto address = kSrc + p * 0x100000u;
+    std::copy(inputs.back().begin(), inputs.back().end(),
+              reinterpret_cast<std::int8_t *>(address));
+    st.inp[p] = static_cast<std::uint32_t>(address);
+    st.channels[p] = channels[p];
+    if (!square)
+      st.compact_mask |= 1u << p;
+    st.scales[p] = scales.back();
+    st.zps[p] = zps.back();
+  }
+  auto ref = qlinear_concat(inputs, shapes, scales, zps, st.out_scale,
+                            st.out_zp, 1, B);
+  if (concat_out_elems(st) != ref.size()) {
+    std::printf("    FAIL: concat_out_elems %u != %zu\n", concat_out_elems(st),
+                ref.size());
+    ++g_failures;
+  }
+  auto *out = reinterpret_cast<std::int8_t *>(kDst);
+  std::fill(out, out + ref.size() + 1, static_cast<std::int8_t>(77));
+  vta::run_concat(st);
+  const std::string name =
+      "concat unequal C, rows=" + std::to_string(rows) +
+      (mixed_layouts ? " mixed row padding" : " square padding");
+  check_i8(name, ref);
+  if (out[ref.size()] != 77) {
+    std::printf("    FAIL: concat writes beyond its physical output\n");
+    ++g_failures;
+  }
+}
+
+void test_dequant_quant() {
+  const std::vector<std::int8_t> quantized = {-128, -5, -1, 0, 3, 17, 127};
+  std::copy(quantized.begin(), quantized.end(),
+            reinterpret_cast<std::int8_t *>(kSrc));
+  NnDequantStep dequant{};
+  dequant.inp_addr = static_cast<std::uint32_t>(kSrc);
+  dequant.n_elems = static_cast<std::uint32_t>(quantized.size());
+  dequant.scale = 0.125f;
+  dequant.zp = -3;
+  auto dequant_ref = dequantize_linear(quantized, dequant.scale, dequant.zp);
+  vta::run_dequant(dequant, reinterpret_cast<float *>(kDst));
+  check_f_bits("dequant explicit float32", dequant_ref);
+
+  const std::vector<float> values = {-1000.0f, -0.625f, -0.375f,
+                                     0.375f,   0.625f,  1000.0f};
+  NnQuantStep quant{};
+  quant.out_addr = static_cast<std::uint32_t>(kDst);
+  quant.n_elems = static_cast<std::uint32_t>(values.size());
+  quant.scale = 0.25f;
+  quant.zp = 1;
+  auto quant_ref_i32 = quantize_linear(values, quant.scale, quant.zp);
+  auto quant_ref = convert_vector_type<std::int8_t>(quant_ref_i32);
+  vta::run_quant(quant, values.data());
+  check_i8("quant reciprocal + nearest-even", quant_ref);
+}
+
+void test_rescale() {
+  const auto check_rescale = [](const std::string &name,
+                                const std::vector<std::int32_t> &values,
+                                float scale, std::int32_t offset,
+                                const std::vector<std::int8_t> &expected) {
+    auto *src = reinterpret_cast<std::int32_t *>(kSrc);
+    std::copy(values.begin(), values.end(), src);
+    NnRescaleStep st{};
+    st.addr = static_cast<std::uint32_t>(kSrc);
+    st.n_elems = static_cast<std::uint32_t>(values.size());
+    st.scale = scale;
+    st.offset = offset;
+    auto ref = rescaling(values, scale, offset);
+    vta::run_rescale(st);
+    check_i8_at(name + " (runtime vs fsim)", ref, kSrc);
+    check_i8_at(name + " (runtime vs expected)", expected, kSrc);
+  };
+
+  check_rescale("int32 accumulator rescale", {-1000, -5, -3, 3, 5, 1000}, 0.5f,
+                -1, {-128, -3, -3, 1, 1, 127});
+  // QYolo QLinearConv65. The float32 product is exactly 107.5.
+  check_rescale("float32 product half-tie", {7963}, 0.013499937020242214f, -128,
+                {-20});
+  check_rescale("int32 limits saturate", {INT32_MIN, 0, INT32_MAX}, 1.0f, -1,
+                {-128, -1, 127});
 }
 
 struct ConvCfg {
@@ -428,7 +663,7 @@ void test_convtranspose(const ConvTCfg &c, std::mt19937 &rng) {
   std::snprintf(nm, sizeof(nm),
                 "convT Cin=%d %dx%d->Cout=%d k%d s%d pad{%d,%d} b%d", c.Cin,
                 c.Hin, c.Win, c.Cout, c.k, c.stride, c.pt, c.pl, c.bias);
-  check_f(nm, ref);
+  check_f_bits(nm, ref);
 }
 
 // ---- flat activation layout ------------------------------------------------
@@ -534,7 +769,8 @@ void test_concat_flat(std::uint32_t rows, std::uint32_t ch_per, int nb,
   NnConcatStep st{};
   st.out = kDst;
   st.n_rows = rows;
-  st.n_ch_per_inp = ch_per;
+  for (int i = 0; i < nb; ++i)
+    st.channels[i] = ch_per;
   st.nb_inp = nb;
   st.out_scale = 0.5f;
   st.out_zp = -3;
@@ -559,8 +795,7 @@ void test_concat_flat(std::uint32_t rows, std::uint32_t ch_per, int nb,
   for (int i = 0; i < nb; ++i)
     for (std::uint32_t r = 0; r < rows; ++r)
       for (std::uint32_t c = 0; c < ch_per; ++c)
-        src[i * per + r * ch_per + c] =
-            branch[i][blocked_off(r, c, ch_per, B)];
+        src[i * per + r * ch_per + c] = branch[i][blocked_off(r, c, ch_per, B)];
   st.layout = NN_LAYOUT_FLAT;
   vta::run_concat(st);
 
@@ -599,7 +834,10 @@ void test_im2row_flat(const ConvCfg &c, std::mt19937 &rng) {
   st.kw = c.kw;
   st.sh = c.sh;
   st.sw = c.sw;
-  st.pad[0] = c.pt; st.pad[1] = c.pl; st.pad[2] = c.pb; st.pad[3] = c.pr;
+  st.pad[0] = c.pt;
+  st.pad[1] = c.pl;
+  st.pad[2] = c.pb;
+  st.pad[3] = c.pr;
   st.offset_a = c.off;
   st.out_h = oh;
   st.out_w = ow;
@@ -647,6 +885,17 @@ int main() {
   }
 
   std::mt19937 rng(0xC0FFEE);
+
+  std::printf("== quantized arithmetic contract ==\n");
+  test_qadd();
+  test_concat();
+  test_concat_unequal({64, 128, 32, 32}, 16, false, rng);
+  test_concat_unequal({128, 192, 96, 64}, 4, false, rng);
+  test_concat_unequal({3, 17, 5}, 19, true, rng);
+  test_concat_unequal({48, 16}, 1, true, rng);
+  test_concat_unequal({3, 5, 1, 17}, 33, true, rng);
+  test_dequant_quant();
+  test_rescale();
 
   // C: 1 (image), 3, 6 (sub-block), 16 (exact), 20 (partial multi-block), 120.
   const ConvCfg conv[] = {
@@ -701,7 +950,8 @@ int main() {
       {8, 4, 4, 4, 2, 2, 0, 0, 0, 0, 0},   // no bias
       {20, 2, 2, 10, 4, 2, 1, 1, 1, 1, 1}, // multi-block Cin, k4 s2, pad
       {1, 4, 4, 3, 2, 2, 0, 0, 0, 0, 1},   // single input channel
-      {20, 3, 3, 24, 2, 2, 0, 0, 0, 0, 1}, // multi-block Cout, partial row block
+      {20, 3, 3, 24, 2, 2, 0, 0, 0, 0,
+       1}, // multi-block Cout, partial row block
   };
   std::printf("== run_convtranspose vs fsim conv_transpose<float> ==\n");
   for (const auto &c : convt)

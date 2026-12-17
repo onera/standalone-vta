@@ -21,9 +21,9 @@ enum NnLayout {
 struct NnConcatStep {
   std::uint32_t inp[4];
   std::uint32_t out;
-  std::uint32_t n_rows; /* H * W spatial positions (multiple of block) */
-  std::uint32_t
-      n_ch_per_inp; /* channels per input branch, not padded */
+  std::uint32_t n_rows;      /* H * W spatial positions (multiple of block) */
+  std::uint32_t channels[4]; /* logical channels per branch, not padded; the
+                                branches may differ (Inception) */
   int nb_inp;
   float scales[4];
   std::int32_t zps[4];
@@ -41,6 +41,17 @@ struct NnConcatStep {
      (n_rows_valid mod block) x block blocks, instead of padding it. */
   std::uint32_t compact_mask;
 };
+
+/* Bytes the concat writes: the output is block-padded in both dimensions under
+   the block-tiled layout and dense under the flat one. */
+inline std::uint32_t concat_out_elems(const NnConcatStep &d) {
+  std::uint32_t tot_ch = 0u;
+  for (int p = 0; p < d.nb_inp; ++p)
+    tot_ch += d.channels[p];
+  if (d.layout == NN_LAYOUT_FLAT)
+    return d.n_rows * tot_ch;
+  return d.n_rows * ((tot_ch + d.block - 1u) / d.block) * d.block;
+}
 
 /* Convert one activation between the block-tiled and flat layouts.
 
@@ -161,10 +172,9 @@ struct NnInt32ChainStep {
   std::uint32_t n_elems; /* element count = tensor_ch*tensor_h*tensor_w       */
   std::int32_t offset_a; /* zero-point to subtract from source values         */
   std::int32_t pad[4];   /* {top, left, bottom, right}                        */
-  std::uint32_t
-      tensor_ch; /* C - input channels (for padding)                  */
-  std::uint32_t tensor_h; /* H - input height */
-  std::uint32_t tensor_w; /* W - input width */
+  std::uint32_t tensor_ch; /* C - input channels (for padding) */
+  std::uint32_t tensor_h;  /* H - input height */
+  std::uint32_t tensor_w;  /* W - input width */
   /* Fused rescale of the producer's OUT (see NnIm2RowStep). 0 => src is compact
      int8; nonzero => src is the raw int32 OUT, requantized before widening. */
   float rescale_scale;

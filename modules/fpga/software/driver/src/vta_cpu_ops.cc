@@ -8,6 +8,7 @@
 
 #include "../include/vta_cpu_ops.h"
 #include "vta_hw_config.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -30,10 +31,10 @@ static inline std::int64_t rescaled_src(std::uintptr_t base, std::uint32_t i,
   if (scale == 0.0f)
     return reinterpret_cast<const std::int8_t *>(base)[i];
   const auto *s32 = reinterpret_cast<const vta_out_t *>(base);
-  return clamp_i8(static_cast<std::int64_t>(std::nearbyint(
-                      static_cast<double>(s32[i]) *
-                      static_cast<double>(scale))) +
-                  offset);
+  return clamp_i8(
+      static_cast<std::int64_t>(std::nearbyint(static_cast<double>(s32[i]) *
+                                               static_cast<double>(scale))) +
+      offset);
 }
 
 /* Byte offset of activation element (row, ch) under each layout.
@@ -72,8 +73,8 @@ static inline std::uint32_t branch_off(std::uint32_t row, std::uint32_t ch,
 namespace vta {
 
 void run_relayout(const NnRelayoutStep &d) {
-  const auto *src =
-      reinterpret_cast<const std::int8_t *>(static_cast<std::uintptr_t>(d.src_addr));
+  const auto *src = reinterpret_cast<const std::int8_t *>(
+      static_cast<std::uintptr_t>(d.src_addr));
 
   /* One of the two sides is contiguous whichever way we are converting, so
      walk that side linearly and compute the other. */
@@ -94,8 +95,8 @@ void run_relayout(const NnRelayoutStep &d) {
       }
   } else {
     /* Publishing the layer's OUT, already made int8 by the rescale. */
-    auto *dst =
-        reinterpret_cast<std::int8_t *>(static_cast<std::uintptr_t>(d.dst_addr));
+    auto *dst = reinterpret_cast<std::int8_t *>(
+        static_cast<std::uintptr_t>(d.dst_addr));
     for (std::uint32_t row = 0u; row < d.n_rows; ++row)
       for (std::uint32_t ch = 0u; ch < d.n_ch; ++ch)
         dst[act_off(row, ch, cblk, d.block, NN_LAYOUT_BLOCKED)] =
@@ -114,17 +115,19 @@ void run_qadd(const NnQaddStep &d) {
     xil_printf("[vta] run_qadd: zero output scale\r\n");
     return;
   }
-  /* fsim folds qadd into outC=nearbyint((X*sA+Y*sB)/sC) then rescale ×1.0 with
-     offset zC. Done in one pass here (add zC, clamp int8) so qadd is complete
-     with no trailing rescale step. */
+  /* Precompute both effective multipliers once per layer.  This avoids every
+     element-wise division and one multiplication compared with separately
+     dequantizing both inputs before applying 1/sC. */
   const float inv_sC = 1.0f / d.sC;
+  const float multiplier_a = d.sA * inv_sC;
+  const float multiplier_b = d.sB * inv_sC;
   for (std::uint32_t i = 0u; i < d.n_elems; ++i) {
-    float fa =
-        d.sA * static_cast<float>(static_cast<std::int32_t>(a[i]) - d.zA);
-    float fb =
-        d.sB * static_cast<float>(static_cast<std::int32_t>(b[i]) - d.zB);
-    std::int64_t q =
-        static_cast<std::int64_t>(std::nearbyintf((fa + fb) * inv_sC)) + d.zC;
+    const std::int32_t centered_a = static_cast<std::int32_t>(a[i]) - d.zA;
+    const std::int32_t centered_b = static_cast<std::int32_t>(b[i]) - d.zB;
+    const float term_a = static_cast<float>(centered_a) * multiplier_a;
+    const float term_b = static_cast<float>(centered_b) * multiplier_b;
+    const float scaled = term_a + term_b;
+    std::int64_t q = static_cast<std::int64_t>(std::nearbyintf(scaled)) + d.zC;
     c[i] = clamp_i8(q);
   }
 }
@@ -135,10 +138,13 @@ void run_qadd(const NnQaddStep &d) {
    layouts have a contiguous run to copy - a whole 16x16 block under the
    block-tiled one, a whole branch's channels within a row under the flat one -
    and walking (row, channel) through act_off throws that away: it scatters the
-   writes and blocks vectorisation. */
+   writes and blocks vectorisation.
+
+   Branches may carry different channel counts (Inception): branch p starts at
+   the sum of the channels before it. */
 void run_concat(const NnConcatStep &d) {
-  if (d.out_scale == 0.0f) {
-    xil_printf("[vta] run_concat: zero output scale\r\n");
+  if (d.out_scale == 0.0f || d.block == 0u || d.nb_inp < 2 || d.nb_inp > 4) {
+    xil_printf("[vta] run_concat: invalid scale, block or branch count\r\n");
     return;
   }
   auto *out =
@@ -146,17 +152,41 @@ void run_concat(const NnConcatStep &d) {
 
   const float inv_out_scale = 1.0f / d.out_scale;
   const std::uint32_t blk = d.block;
+  const std::uint32_t blk2 = blk * blk;
+  const std::uint32_t n_valid = d.n_rows_valid ? d.n_rows_valid : d.n_rows;
 
-  for (int p = 0; p < d.nb_inp; ++p) {
-    const float rescale_p = d.scales[p] * inv_out_scale;
-    const std::int32_t zp = d.zps[p];
-    const auto *src = reinterpret_cast<const std::int8_t *>(
-        static_cast<std::uintptr_t>(d.inp[p]));
+  std::uint32_t tot_ch = 0u;
+  for (int p = 0; p < d.nb_inp; ++p)
+    tot_ch += d.channels[p];
+  const std::uint32_t cblk_out = (tot_ch + blk - 1u) / blk;
 
-    const std::uint32_t n_valid = d.n_rows_valid ? d.n_rows_valid : d.n_rows;
-    const bool compact_p =
+  /* A branch takes the block-copy path when it owns whole channel blocks of
+     the output and pads its rows like the output does. */
+  auto whole_blocks = [&](int p, std::uint32_t ch0) {
+    const bool compact =
         ((d.compact_mask >> static_cast<std::uint32_t>(p)) & 1u) != 0u &&
         (n_valid % blk) != 0u;
+    return !compact && ch0 % blk == 0u && d.channels[p] % blk == 0u;
+  };
+
+  /* The gather path writes only logical rows and channels; zero the rest of
+     the padded output first, which is what fsim holds there. */
+  if (d.layout == NN_LAYOUT_BLOCKED) {
+    bool gathers = false;
+    std::uint32_t ch0 = 0u;
+    for (int p = 0; p < d.nb_inp; ch0 += d.channels[p], ++p)
+      gathers = gathers || !whole_blocks(p, ch0);
+    if (gathers)
+      std::fill(out, out + concat_out_elems(d), static_cast<std::int8_t>(0));
+  }
+
+  std::uint32_t ch0 = 0u;
+  for (int p = 0; p < d.nb_inp; ch0 += d.channels[p], ++p) {
+    const float rescale_p = d.scales[p] * inv_out_scale;
+    const std::int32_t zp = d.zps[p];
+    const std::uint32_t n_ch = d.channels[p];
+    const auto *src = reinterpret_cast<const std::int8_t *>(
+        static_cast<std::uintptr_t>(d.inp[p]));
 
     /* One requantized element, the arithmetic being identical either way. */
     auto conv = [&](std::int8_t v) {
@@ -170,43 +200,46 @@ void run_concat(const NnConcatStep &d) {
 
     if (d.layout == NN_LAYOUT_FLAT) {
       /* Each branch owns a contiguous span of every output row. */
-      const std::uint32_t tot_ch =
-          d.n_ch_per_inp * static_cast<std::uint32_t>(d.nb_inp);
-      const std::uint32_t ch0 = static_cast<std::uint32_t>(p) * d.n_ch_per_inp;
       for (std::uint32_t row = 0u; row < d.n_rows; ++row) {
-        const std::int8_t *s = src + row * d.n_ch_per_inp;
+        const std::int8_t *s = src + row * n_ch;
         std::int8_t *o = out + row * tot_ch + ch0;
-        for (std::uint32_t c = 0u; c < d.n_ch_per_inp; ++c)
+        for (std::uint32_t c = 0u; c < n_ch; ++c)
           o[c] = conv(s[c]);
       }
-    } else if (!compact_p && d.n_ch_per_inp % blk == 0u) {
+    } else if (whole_blocks(p, ch0)) {
       /* Block-tiled: within each row-block the branches follow one another a
          channel-block at a time, so a whole blk*blk block is contiguous in
-         both source and destination. */
-      const std::uint32_t blk2 = blk * blk;
-      const std::uint32_t n_rb = d.n_rows / blk;
-      const std::uint32_t n_cb = d.n_ch_per_inp / blk;
-      const std::uint32_t tot_cb = n_cb * static_cast<std::uint32_t>(d.nb_inp);
-      for (std::uint32_t rb = 0u; rb < n_rb; ++rb) {
+         both source and destination. A partial last row-block keeps its
+         padding rows at zero, as fsim does. */
+      const std::uint32_t n_cb = n_ch / blk;
+      const std::uint32_t cb0 = ch0 / blk;
+      const std::uint32_t n_full_rb = n_valid / blk;
+      for (std::uint32_t rb = 0u; rb < n_full_rb; ++rb) {
         const std::int8_t *s = src + rb * n_cb * blk2;
-        std::int8_t *o =
-            out + (rb * tot_cb + static_cast<std::uint32_t>(p) * n_cb) * blk2;
+        std::int8_t *o = out + (rb * cblk_out + cb0) * blk2;
         for (std::uint32_t e = 0u; e < n_cb * blk2; ++e)
           o[e] = conv(s[e]);
       }
+      const std::uint32_t tail = n_valid - n_full_rb * blk;
+      if (tail != 0u) {
+        const std::int8_t *s = src + n_full_rb * n_cb * blk2;
+        std::int8_t *o = out + (n_full_rb * cblk_out + cb0) * blk2;
+        for (std::uint32_t cb = 0u; cb < n_cb; ++cb)
+          for (std::uint32_t e = 0u; e < blk2; ++e)
+            o[cb * blk2 + e] =
+                e < tail * blk ? conv(s[cb * blk2 + e]) : std::int8_t{0};
+      }
     } else {
-      /* Block-tiled with branch boundaries inside a block: gather element by
-         element. */
-      const std::uint32_t cblk_in = (d.n_ch_per_inp + blk - 1u) / blk;
-      const std::uint32_t tot_ch =
-          d.n_ch_per_inp * static_cast<std::uint32_t>(d.nb_inp);
-      const std::uint32_t cblk_out = (tot_ch + blk - 1u) / blk;
-      const std::uint32_t ch0 = static_cast<std::uint32_t>(p) * d.n_ch_per_inp;
-      const std::uint32_t rows = compact_p ? n_valid : d.n_rows;
-      for (std::uint32_t row = 0u; row < rows; ++row)
-        for (std::uint32_t c = 0u; c < d.n_ch_per_inp; ++c)
+      /* Block-tiled with branch boundaries inside a block, or a compact
+         branch: gather element by element. */
+      const bool compact =
+          ((d.compact_mask >> static_cast<std::uint32_t>(p)) & 1u) != 0u &&
+          (n_valid % blk) != 0u;
+      const std::uint32_t cblk_in = (n_ch + blk - 1u) / blk;
+      for (std::uint32_t row = 0u; row < n_valid; ++row)
+        for (std::uint32_t c = 0u; c < n_ch; ++c)
           out[act_off(row, ch0 + c, cblk_out, blk, NN_LAYOUT_BLOCKED)] =
-              conv(src[branch_off(row, c, cblk_in, blk, n_valid, compact_p)]);
+              conv(src[branch_off(row, c, cblk_in, blk, n_valid, compact)]);
     }
   }
 }
@@ -380,8 +413,7 @@ void run_im2row(const NnIm2RowStep &d) {
               const std::uint32_t row = static_cast<std::uint32_t>(h_in) * W +
                                         static_cast<std::uint32_t>(w_in);
               std::int64_t v = rescaled_src(
-                  src_base,
-                  act_off(row, c_in, C_blocks, B, d.src_layout),
+                  src_base, act_off(row, c_in, C_blocks, B, d.src_layout),
                   d.rescale_scale, d.rescale_offset);
               v -= d.offset_a;
               val = static_cast<vta_inp_t>(v);
@@ -401,11 +433,16 @@ void run_rescale(const NnRescaleStep &d) {
       reinterpret_cast<const vta_out_t *>(static_cast<std::uintptr_t>(d.addr));
   auto *dst =
       reinterpret_cast<std::int8_t *>(static_cast<std::uintptr_t>(d.addr));
-  for (std::uint32_t i = 0u; i < d.n_elems; ++i)
-    dst[i] = clamp_i8(
-        static_cast<std::int64_t>(std::nearbyint(
-            static_cast<double>(src[i]) * static_cast<double>(d.scale))) +
-        d.offset);
+  // Saturate in the centered domain before the float-to-integer conversion.
+  const float min_centered = -128.0f - d.offset;
+  const float max_centered = 127.0f - d.offset;
+  for (std::uint32_t i = 0u; i < d.n_elems; ++i) {
+    const float scaled = static_cast<float>(src[i]) * d.scale;
+    const float rounded = std::nearbyintf(scaled);
+    const auto centered = static_cast<std::int32_t>(
+        std::clamp(rounded, min_centered, max_centered));
+    dst[i] = static_cast<std::int8_t>(centered + d.offset);
+  }
 }
 
 void run_int32_chain(const NnInt32ChainStep &d) {
@@ -428,8 +465,8 @@ void run_int32_chain(const NnInt32ChainStep &d) {
     // is the block-padded count ceil(H*W/B)*B * ceil(C/B)*B.
     for (std::uint32_t i = 0u; i < d.n_elems; ++i)
       dst[i] = static_cast<vta_acc_t>(
-          static_cast<std::int32_t>(rescaled_src(
-              src_base, i, d.rescale_scale, d.rescale_offset)) -
+          static_cast<std::int32_t>(
+              rescaled_src(src_base, i, d.rescale_scale, d.rescale_offset)) -
           d.offset_a);
     return;
   }
@@ -528,9 +565,9 @@ void run_convtranspose(const NnConvTransposeStep &d, const float *in,
      being swept once per input channel. The adds happen in the same order as
      in the scatter below, bias last, so the result is identical. */
   constexpr std::uint32_t kCtMaxCout = 512u;
-  const bool oneToOne = (d.stride == kh && d.stride == kw && pt == 0 &&
-                         pl == 0 && d.pad[2] == 0 && d.pad[3] == 0 &&
-                         Cout <= kCtMaxCout);
+  const bool oneToOne =
+      (d.stride == kh && d.stride == kw && pt == 0 && pl == 0 &&
+       d.pad[2] == 0 && d.pad[3] == 0 && Cout <= kCtMaxCout);
   if (oneToOne) {
     float acc[kCtMaxCout];
     for (std::uint32_t orow = 0u; orow < out_rows; ++orow) {
@@ -605,15 +642,13 @@ void run_convtranspose(const NnConvTransposeStep &d, const float *in,
                 static_cast<std::uint32_t>(h_out) * Wout +
                 static_cast<std::uint32_t>(w_out);
             /* Everything below is fixed for this output position. */
-            float *obase =
-                out + (orow / B) * out_cblk * B * B + (orow % B) * B;
+            float *obase = out + (orow / B) * out_cblk * B * B + (orow % B) * B;
             const float *wbase = wgt + ((ky * kw + kx) * Cin + c_in) * Cout;
 
             for (std::uint32_t cb = 0u; cb < out_cblk; ++cb) {
               float *op = obase + cb * B * B;
               const float *wp = wbase + cb * B;
-              const std::uint32_t n =
-                  (Cout - cb * B) < B ? (Cout - cb * B) : B;
+              const std::uint32_t n = (Cout - cb * B) < B ? (Cout - cb * B) : B;
               for (std::uint32_t j = 0u; j < n; ++j)
                 op[j] += input_val * wp[j];
             }

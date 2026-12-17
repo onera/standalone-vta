@@ -6,6 +6,7 @@
 # -----------------------------------------
 /**/__pycache__/
 /**/__pycache__/*
+*.py[cod]
 
 # Do not consider build repository
 # --------------------------------
@@ -26,6 +27,15 @@
 /**/modules/fpga/software/vitis_workspace/*
 /**/log_output/
 /**/log_output/*
+/**/training_output/
+/**/training_output/*
+
+# Do not consider datasets (downloaded by the training pipeline)
+# --------------------------------------------------------------
+/**/datasets/
+
+# Local investigation records and article preparation notes
+/research_notes/
 
 # Do not consider binary files (nor executable)
 # ----------------------------
@@ -46,6 +56,7 @@
 /**/.bloop/
 /**/out/
 /**/chisel-outputs/
+/**/.pixi/
 
 # Do not consider the generated Mill options file (see ./mill configure)
 # ---------------------------------------------------------------------

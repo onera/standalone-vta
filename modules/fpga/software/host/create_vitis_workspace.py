@@ -443,6 +443,7 @@ def _patch_user_config(
             f'set(USER_COMPILE_SOURCES "${{CMAKE_CURRENT_SOURCE_DIR}}/{runner_cc}" '
             "${_drv_sources} ${_asm_sources})\n"
             f'set(USER_COMPILE_DEFINITIONS "{defines_str}")\n'
+            "add_compile_options(-ffp-contract=off)\n"
         )
         if compile_flags:
             f.write(f'list(APPEND USER_COMPILE_OPTIONS " {" ".join(compile_flags)}")\n')

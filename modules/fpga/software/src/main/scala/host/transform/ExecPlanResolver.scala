@@ -379,27 +379,46 @@ object ExecPlanResolver {
             )
           }
           val out = resolvedCpuOut.getOrElse(layerName, 0L)
+          // Each parent row carries its own logical output shape, so branches
+          // may differ in channels (Inception) without new dependency.csv
+          // columns; the concat row's tensorCh describes input A only.
+          val parents = ld.deps.take(ld.nbInp).map(dep.layers.get)
+          require(
+            ld.deps.length == ld.nbInp && ld.nbInp >= 2 && ld.nbInp <= 4 &&
+              parents.forall(_.isDefined),
+            s"Invalid concat parents for $layerName."
+          )
+          require(
+            parents.flatten.forall(p => (p.outH, p.outW) == (ld.outH, ld.outW)),
+            s"Concat spatial shape mismatch for $layerName."
+          )
+          val channels = parents.flatten.map(_.outCh)
+          require(
+            channels.sum == ld.outCh,
+            s"Concat output channel mismatch for $layerName."
+          )
           // An im2row producer pads its final partial row-block; an int32 or
           // direct one stores it compactly, and a concat can mix both.
           val outElemBytes = HwConfig.elemBytes(logOutWidth)
-          val densePerBranch = ld.tensorCh.toLong * ld.tensorH * ld.tensorW
-          val paddedPerBranch =
-            roundUp((ld.tensorH * ld.tensorW).toLong) * roundUp(ld.tensorCh.toLong)
-          def branchIsPadded(dep_ : String): Boolean =
+          val rows = (ld.tensorH * ld.tensorW).toLong
+          def branchIsPadded(dep_ : String, ch: Int): Boolean =
             resolvedSuffixToIdx.get(dep_) match {
               // A VTA producer: its OUT allocation says which convention it used.
               case Some(i) =>
-                layers(i).mem("OUT").byteSize / outElemBytes >= paddedPerBranch
+                layers(i).mem("OUT").byteSize / outElemBytes >=
+                  roundUp(rows) * roundUp(ch.toLong)
               // A CPU-op producer writes scratch sized by buildCpuOutAddrs,
               // which is padded.
               case None => true
             }
-          val branchPad = ld.deps.take(ld.nbInp).map(branchIsPadded)
+          val branchPad = ld.deps.take(ld.nbInp).zip(channels).map {
+            case (d, ch) => branchIsPadded(d, ch)
+          }
           val compactMask =
             branchPad.zipWithIndex.foldLeft(0) { case (m, (padded, i)) =>
               if (padded) m else m | (1 << i)
             }
-          if (compactMask != 0 && paddedPerBranch != densePerBranch)
+          if (compactMask != 0 && roundUp(rows) != rows)
             println(
               s"[gen] concat '$layerName': " +
                 s"${branchPad.count(!_)}/${branchPad.length} branch(es) store" +
@@ -409,13 +428,13 @@ object ExecPlanResolver {
             )
           val nRows = roundUp(ld.tensorH.toLong * ld.tensorW)
           val nRowsValid = ld.tensorH.toLong * ld.tensorW
-          // n_ch_per_inp stays unpadded: branches are packed densely, and
+          // Channels stay unpadded: branches are packed densely, and
           // run_concat gathers element-wise when a boundary falls mid-block.
-          if (ld.tensorCh % blockSize != 0)
+          if (channels.exists(_ % blockSize != 0))
             println(
-              s"[gen] concat '$layerName': ${ld.tensorCh} channels per branch" +
-                s" is not a multiple of $blockSize - run_concat will use the" +
-                s" element-wise gather path"
+              s"[gen] concat '$layerName': branch channels " +
+                s"${channels.mkString("/")} are not all multiples of" +
+                s" $blockSize - run_concat will use the element-wise gather path"
             )
           Seq(
             ConcatStep(
@@ -424,7 +443,7 @@ object ExecPlanResolver {
               inpAddrs,
               out,
               nRows,
-              ld.tensorCh,
+              channels,
               ld.nbInp,
               ld.scaleA,
               ld.scaleB,
