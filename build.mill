@@ -1,0 +1,402 @@
+//| mill-version: 1.1.8
+//| mill-jvm-version: 21
+//| mill-jvm-opts: ["-Dchisel.project.root=${PWD}"]
+//| mvnDeps: ["com.goyeau::mill-scalafix_mill1:0.6.0"]
+package build
+
+import mill._
+import mill.javalib._
+import mill.javalib.spotless.SpotlessModule
+import mill.scalalib.SbtModule
+import mill.api.BuildCtx
+import mill.api.Args
+import com.goyeau.mill.scalafix.ScalafixModule
+import build.modules.fpga.TargetModule
+
+// Doc-comment convention for every task in the *.mill files, so that the
+// completion scripts (tools/completions/) and `./mill inspect <task>` both read
+// well:
+//   * first sentence  - self-contained one-liner; this is ALL that the native
+//                       completion menu shows next to the task name.
+//   * next 1-3 lines  - what it produces, what it caches on, where it writes.
+//                       This is the fzf preview (~4 lines) - keep it short.
+//   * @param args     - how the CLI arguments are used, with an example. Doc
+//                       tags are stripped by the completion scripts and shown
+//                       only by `./mill inspect`, so details belong here.
+// Implementation rationale (why persistent, why a Cross module, ...) goes in
+// plain `//` comments, which stay out of the user-facing description.
+object `package` extends Module with SpotlessModule {
+
+  // This module holds the shared vocabulary of the build: the global
+  // defaults, the Scala-module base trait, the values the Cross axes are
+  // listed from, and the identity traits every per-config module mixes in.
+  // The pipeline task traits live in modules/pipeline.mill, and each module's own
+  // tasks in its package.mill.
+
+  def spotlessExcludes = Task {
+    super.spotlessExcludes() ++ Seq(
+      "glob:.*",
+      "glob:**/.*",
+      "glob:build",
+      "glob:build/**"
+    )
+  }
+  // -------------------------------------------------------------------------
+  // Global defaults and config helpers
+  // -------------------------------------------------------------------------
+
+  /** Content-hashed view of a config JSON, or None when it does not exist (e.g.
+    * a resource-only test config). Shared by every config-signature Task so
+    * cached tasks invalidate when the file is edited in place - the forked JVMs
+    * only ever receive the config filename, never its contents.
+    */
+  def configSig(path: os.Path): Option[PathRef] =
+    BuildCtx.withFilesystemCheckerDisabled {
+      if (os.exists(path)) Some(PathRef(path)) else None
+    }
+
+  /** Default VTA build arguments, overridable by passing -Dvta.*=<value> flags
+    * to mill, or by running `./mill configure vta.*=<value>`
+    */
+  val defaultOpts = Map(
+    /** Default config filename */
+    "vta.config.file" -> "vta_config.json",
+    /** Default DDR offset for fpga DRAM allocation. */
+    "vta.ddr.base" -> "0x0",
+    /** Default fpga board used by synthesis flows. */
+    "vta.board.name" -> "zcu104",
+    /** Default verilator threads for verilator simulation. */
+    "vta.verilator.threads" -> "4",
+    /** Default jobs for vivado synthesis */
+    "vta.vivado.jobs" -> "4",
+    /** Default onnx file, for run flow */
+    "vta.onnx.file" -> (BuildCtx.workspaceRoot / "examples" / "onnx" / "lenet5.onnx").toString
+  )
+
+  def getVtaArg(name: String) = sys.props.getOrElse(name, defaultOpts(name))
+
+  /** Key (name without ".json") of the config selected globally with
+    * `-Dvta.config.file`, default vta_config.
+    *
+    * A plain value, not a Task.Input: its only callers use it to pick a
+    * `configs[...]` / `targets[...]` Cross instance, and Cross keys must be
+    * known before the task graph exists. Untracked is fine, since a different
+    * config resolves to a different, independently cached module instance
+    * rather than dirtying one.
+    */
+  def activeConfigKey: String =
+    getVtaArg("vta.config.file").stripSuffix(".json")
+
+  /** Board used by the tasks that are not board-crossed: the `examples` FPGA
+    * wiring and the flat modules.fpga tasks. From -Dvta.board.name, default
+    * zcu104.
+    *
+    * A plain value for the same reason as [[activeConfigKey]]: it selects a
+    * Cross instance (`targets(config, board)`).
+    */
+  def defaultBoardName = getVtaArg("vta.board.name")
+
+  /** Number of vivado jobs changing this property DOES NOT invalidate vivado
+    * tasks (runtime flag)
+    */
+  def vivadoJobs = getVtaArg("vta.vivado.jobs")
+
+  /** Number of threads for the verilator build. Changing this invalidates the
+    * vsim tasks, to prevent spurious invalidations it is recommended to keep
+    * the default, or make it permanent through `./mill configure
+    * vta.verilator.threads=<N>`
+    */
+  def verilatorThreads = getVtaArg("vta.verilator.threads")
+
+  /** Path to the default onnx file, for use in the [[run]] cross module
+    */
+  def defaultOnnxFile = getVtaArg("vta.onnx.file")
+
+  /* Python command
+   * Pixi is called explicitly in the sub process. If you do not use pixi,
+   * change this. TODO: add a fallback python if pixi is not installed?
+   */
+  def python: os.Shellable = Seq("pixi", "run", "python")
+
+  /** The base every Scala/Chisel module in this build extends. */
+  trait VtaScalaModule extends SbtModule with ScalafixModule {
+
+    def scalaVersion = "2.13.18"
+
+    /** File name of the active config, from -Dvta.config.file (default
+      * vta_config.json). Set it to switch the raw pass-through Commands to
+      * another config; the per-config Cross modules ignore it.
+      */
+    def vtaConfigFile = Task.Input {
+      getVtaArg("vta.config.file")
+    }
+
+    /** The -Dvta.config.file fork arg for the active global config. Passed
+      * explicitly by the raw passthrough Commands (whose forked mains resolve
+      * their config through that property); cached per-config tasks pass their
+      * own cross value instead.
+      */
+    def configForkArgs = Task {
+      Seq(s"-Dvta.config.file=${vtaConfigFile()}")
+    }
+
+    def forkEnv =
+      Map("VTA_ROOT" -> BuildCtx.workspaceRoot.toString)
+  }
+
+  // -------------------------------------------------------------------------
+  // Cross-axis keys
+  //
+  // All plain values, never Tasks: Cross needs its keys before any task graph
+  // exists. BuildCtx.watchValue is what makes adding or removing a file under
+  // these directories update the cross entries with no build-file edit.
+  // -------------------------------------------------------------------------
+
+  /** Plain (non-Task) path to config/, listed eagerly like onnxDir. */
+  def configDirPath = BuildCtx.workspaceRoot / "config"
+
+  /** The config JSONs under config/, as cross keys (extension stripped). */
+  def configNames = BuildCtx.watchValue(
+    os.list(configDirPath).filter(_.ext == "json").map(_.baseName).sorted
+  )
+
+  /** Plain (non-Task) path to the FPGA board definitions. */
+  def boardsDirPath = BuildCtx.workspaceRoot / "modules" / "fpga" / "boards"
+
+  /** The board JSONs under modules/fpga/boards/, as cross keys (extension
+    * stripped).
+    */
+  def boardNames = BuildCtx.watchValue(
+    os.list(boardsDirPath).filter(_.ext == "json").map(_.baseName).sorted
+  )
+
+  /** Every (config, board) pair - the Cross keys for `targets`. An FPGA build
+    * is identified by both: the config fixes the RTL, the board fixes the
+    * pinout and the XSA.
+    */
+  def fpgaTargets = configNames.flatMap(c => boardNames.map(b => (c, b)))
+
+  // -------------------------------------------------------------------------
+  // Per-module identity traits
+  // -------------------------------------------------------------------------
+
+  /** A config carried as an explicit value rather than read from the global
+    * -Dvta.config.file property. Implementors supply `configKey` (in practice a
+    * Cross value); the path and the content signature follow from it.
+    *
+    * This is the axis the whole per-config caching hangs off: every module
+    * mixing it in is an independently addressable, independently cached
+    * instance (modules.simulator[vta_w8b].fsimBinary), so switching config
+    * resolves to another instance instead of dirtying a shared one.
+    */
+  trait HasVtaConfig extends Module {
+
+    /** Config name without its ".json" suffix, such as vta_w8b. */
+    def configKey: String
+
+    /** Absolute path to this module's config JSON, under config/. */
+    def configPath: os.Path = configDirPath / s"$configKey.json"
+
+    /** Content hash of this module's config JSON: depend on it to re-run when
+      * the config file is edited in place.
+      */
+    def configSignature = Task.Input { configSig(configPath) }
+  }
+
+  /** The FPGA board a board-dependent module targets: the other identity axis
+    * next to HasVtaConfig, defaulting to -Dvta.board.name.
+    */
+  trait HasFpgaBoard extends Module {
+
+    // A plain def, not a Task: it indexes the `targets` Cross, whose keys
+    // must exist before the task graph.
+    def fpgaBoard: String = defaultBoardName
+  }
+
+  /** A single config's identity, derived directly from a Cross value. Mixed
+    * into `modules.hardware.configs[...]` and the `modules.simulator[...]`
+    * cross instances. The two-axis (config, board) modules of modules.fpga take
+    * HasVtaConfig directly instead, since their config is only one of their two
+    * cross values.
+    */
+  trait ConfigCrossModule extends Cross.Module[String] with HasVtaConfig {
+    def configKey: String = crossValue
+  }
+
+  /** Persist -Dvta.* options in .mill-jvm-opts so they apply to every later
+    * ./mill run.
+    *
+    * Merges `key=value` pairs into the file, keeping the keys not mentioned;
+    * `key=` drops one key, `--reset` deletes the file, no arguments prints the
+    * current settings. A -D on the command line still wins for a single run.
+    *
+    * @param args
+    *   `vta.*` assignments, e.g. `./mill configure vta.board.name=zcu104
+    *   vta.ddr.base=0x10000000`, or the single flag `--reset`.
+    */
+  def configure(args: Args) = Task.Command {
+    // Writes and reads the workspace root, not Task.dest: this is a
+    // side-effecting user command, not a cached artifact.
+    BuildCtx.withFilesystemCheckerDisabled {
+      args.value match {
+        case Seq("--reset") =>
+          if (os.exists(jvmOptsFile)) {
+            os.remove(jvmOptsFile)
+            println(s"removed $jvmOptsFile")
+          } else println(s"no $jvmOptsFile to remove")
+          printOpts(Map.empty)
+        case Seq() =>
+          printOpts(readOpts().vta)
+        case assignments =>
+          val current = readOpts()
+          val merged = assignments.map(parseAssignment).foldLeft(current.vta) {
+            case (acc, (k, "")) => acc - k
+            case (acc, (k, v))  => acc + (k -> v)
+          }
+          writeVtaOpts(merged, current.unmanaged)
+          printOpts(merged)
+          println("takes effect on the next ./mill invocation")
+      }
+    }
+  }
+
+  private def jvmOptsFile = BuildCtx.workspaceRoot / ".mill-jvm-opts"
+
+  private val vtaOptLine = """^-D(vta\.[^=]+)=(.*)$""".r
+
+  private val headerComment =
+    "# Generated by ./mill configure - change it with that task, not by hand."
+
+  /** The vta.* assignments in .mill-jvm-opts, plus every other line held
+    * verbatim.
+    */
+  private case class JvmOptsFile(
+    vta: Map[String, String],
+    unmanaged: Seq[String]
+  )
+
+  /** Reads .mill-jvm-opts and returns its vta.* assignments, plus every other
+    * line verbatim (in original order) so a re-write does not lose them - e.g.
+    * an -Xmx heap flag or a -D the user added by hand. The generated header
+    * comment and chisel.project.root line are dropped from `unmanaged` because
+    * writeVtaOpts always re-emits both itself.
+    */
+  private def readOpts(): JvmOptsFile =
+    if (!os.exists(jvmOptsFile)) JvmOptsFile(Map.empty, Seq.empty)
+    else {
+      val lines = os.read.lines(jvmOptsFile)
+      val vta = lines.collect { case vtaOptLine(k, v) => k -> v }.toMap
+      val unmanaged = lines.filter {
+        case `headerComment`                             => false
+        case l if l.startsWith("-Dchisel.project.root=") => false
+        case vtaOptLine(_, _)                            => false
+        case _                                           => true
+      }
+      JvmOptsFile(vta, unmanaged.toVector)
+    }
+
+  private def parseAssignment(arg: String): (String, String) =
+    arg match {
+      case "--reset" =>
+        sys.error("--reset must be the only argument")
+      case _ =>
+        arg.split("=", 2) match {
+          case Array(k, v) if k.startsWith("vta.") => k -> v
+          case _ =>
+            sys.error(
+              s"expected a vta.* assignment such as vta.board.name=zcu104, got: $arg"
+            )
+        }
+    }
+
+  private def writeVtaOpts(
+    opts: Map[String, String],
+    unmanaged: Seq[String]
+  ): Unit = {
+    // A .mill-jvm-opts file REPLACES the //| mill-jvm-opts header at the top of
+    // this file instead of merging with it, so chisel.project.root must be
+    // re-emitted here or Chisel elaboration loses it. `unmanaged` carries over
+    // any other line (e.g. -Xmx) the user put in the file by hand, since this
+    // is now the only place left to set build-JVM options.
+    val lines = Seq(
+      headerComment,
+      s"-Dchisel.project.root=${BuildCtx.workspaceRoot}"
+    ) ++ unmanaged ++ opts.toSeq.sorted.map { case (k, v) => s"-D$k=$v" }
+    os.write.over(jvmOptsFile, lines.mkString("", "\n", "\n"))
+  }
+
+  private def printOpts(opts: Map[String, String]): Unit = {
+    val extra = (opts.keySet -- defaultOpts.map(_._1)).toSeq.sorted
+    val rows = defaultOpts.map { case (k, dflt) =>
+      opts.get(k).map(v => (k, v, "configured")).getOrElse((k, dflt, "default"))
+    } ++ extra.map(k => (k, opts(k), "configured"))
+    val width = rows.map(_._1.length).max
+    println(
+      "Current configuration:\n" + rows
+        .map { case (k, v, origin) =>
+          s"${k.padTo(width, ' ')} = $v ($origin)"
+        }
+        .mkString("\n")
+    )
+  }
+  trait OnnxConfigPipeline
+      extends Cross.Module2[String, String]
+      with build.modules.VtaPipelineModule {
+    def configKey = crossValue2
+    def modelKey = crossValue
+
+    def onnxRoot = defaultOnnxPath / os.up
+  }
+
+  private def defaultOnnxPath = os.Path(defaultOnnxFile, BuildCtx.workspaceRoot)
+
+  /** The single key of the `run` model axis: the basename of -Dvta.onnx.file.
+    *
+    * Watched, not merely read. Cross keys are computed once, when the daemon
+    * instantiates the build, and a changed -D does not invalidate that instance
+    * by itself; the watch does, so switching model re-lists the axis instead of
+    * leaving a stale key behind.
+    */
+  val defaultModelKey: String = BuildCtx.watchValue(defaultOnnxPath.baseName)
+
+  val pairsDefaultModel = configNames.map(s => (defaultModelKey, s))
+
+  /** Cross Model x Config module for running the compilation pipeline on any
+    * given onnx model.
+    *
+    * Pass the onnx path with `-Dvta.onnx.file=<path>` to all ./mill commands,
+    * or add it to the jvm opts, through `./mill configure vta.onnx.file=<path>`
+    * for persistence.
+    *
+    * The model axis holds exactly one key at a time, the basename of that path,
+    * so results are cached per (model, config) - switching model does not
+    * overwrite the previous one - but only the selected model is addressable.
+    */
+  object run extends Cross[OnnxConfigPipeline](pairsDefaultModel) {
+    // Default cross segments, mirroring the default model and config.
+    override def defaultCrossSegments: Seq[String] =
+      Seq(defaultModelKey, activeConfigKey)
+  }
+
+  /** Alias for `run[]`, the default pipeline running on every default values.
+    * Defaults can be overriden through global jvm opts, i.e. -Dvta.* flags
+    *
+    * As it is a pure alias, the outputs are still cached in the run[]
+    * destinations, (out/run/<model>/<config>)
+    */
+  def default: OnnxConfigPipeline = run(defaultModelKey, activeConfigKey)
+
+  /** The Vivado build, one independently cached instance per (config, board):
+    * an FPGA build is identified by both.
+    *
+    * Address it as `targets[<config>,<board>]`, e.g. `./mill
+    * "targets[vta_w8b,zcu104].synth"`. Boards are the JSONs under
+    * modules/fpga/boards/. Each pair keeps its own project and XSA, so
+    * switching board does not re-synthesize the other one.
+    */
+  object targets extends Cross[TargetModule](fpgaTargets) {
+    override def defaultCrossSegments: Seq[String] =
+      Seq(activeConfigKey, defaultBoardName)
+  }
+
+}

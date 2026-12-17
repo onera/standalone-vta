@@ -6,89 +6,165 @@ A maintained, unified, and extended Versatile Tensor Accelerator (VTA) ecosystem
 
 This repository addresses the limitations of the original VTA project by providing:
 
+- **Standalone Compiler:** An open-source, TVM-independent compiler for generating VTA binaries from JSON/ONNX representations.
 - **Unified Simulation:** A consistent input format (raw binary files) for both functional (C++) and cycle-accurate (CHISEL) simulators.
 - **Extended Cycle-Accurate Simulation:** Enriched cycle-accurate simulation with multiple test cases for different submodules.
-- **Standalone Compiler:** An open-source, TVM-independent compiler for generating VTA binaries from JSON/ONNX representations.
+- **FPGA Implementation:** A one-command Vivado flow from the same Chisel sources to a bitstream and XSA for several Xilinx boards, with a baremetal ARM runtime that executes the same binaries on hardware.
 
 This project aims to improve VTA's usability and applicability, particularly in safety-critical systems like aeronautics. VTA is an open-source hardware accelerator designed to efficiently execute matrix multiplications, a core operation in Convolutional Neural Networks (CNNs).
 
 ## Architecture & System Flow
 
-The `standalone-vta` ecosystem is designed with a clear separation of concerns, moving from high-level models to low-level hardware simulation.
+The `standalone-vta` ecosystem is designed with a clear separation of concerns:
+one compiler front-end feeding three interchangeable execution back-ends (a fast
+C++ model, the real Chisel RTL, and silicon on an FPGA), all parameterized by a
+single hardware configuration file.
 
-```text
-+-----------------------+      +---------------------------+      +-------------------------------+
-|      Input Model      |      |   Standalone VTA Compiler |      |         VTA Simulators        |
-|  (ONNX or custom JSON)| ---> |       (src/compiler/)     | ---> |        (src/simulators/)      |
-|                       |      |  Parses, partitions, and  |      | Functional (C++) for fast val |
-|                       |      |  generates instructions.  |      | Cycle-Accurate (Chisel) for HW|
-+-----------------------+      +---------------------------+      +-------------------------------+
-                                             |                                  ^
-                                             v                                  |
-                                +-------------------------+                     |
-                                |     Generated Artifacts |---------------------+
-                                | - instructions.bin      |
-                                | - uop.bin               |
-                                | - input.bin / weight.bin|
-                                | - dram_state.json       |
-                                +-------------------------+
+```mermaid
+flowchart TB
+    subgraph inputs ["Inputs"]
+        onnx["ONNX model<br/>examples/onnx/*.onnx"]
+        ir["Raw VTA IR fixture<br/>examples/vta_ir/*.json"]
+        cfg[("VTA hardware configuration<br/>config/NAME.json")]
+    end
+
+    subgraph comp ["modules/compiler - Python, TVM-free"]
+        nnc["NN compiler<br/>qONNX to VTA IR<br/>+ per-node CPU params"]
+        vtac["VTA compiler<br/>partitioning, DRAM allocation,<br/>ISA encoding"]
+        nnc --> vtac
+    end
+
+    art["VTA binaries"]
+
+    subgraph hw ["modules/hardware - Chisel"]
+        rtl["VTA RTL"]
+        catest["Cycle-accurate<br/>ScalaTest"]
+        sv["Emitted<br/>SystemVerilog"]
+        rtl --> catest
+        rtl --> sv
+    end
+
+    subgraph simg ["modules/simulator - C++"]
+        fsim["fsim - FunctionalDevice<br/>behavioral C++ model"]
+        vsim["vsim - VerilatedDevice<br/>Verilator + DPI over the real RTL"]
+    end
+
+    subgraph fpga ["modules/fpga"]
+        synth["synthesis - Vivado<br/>IP packaging, bitstream, XSA"]
+        bmgen["software - baremetal codegen<br/>run_nn steps + Vitis apps"]
+    end
+
+    board(["FPGA board<br/>zcu104, vek280, vck190"])
+
+    ref["ONNX reference<br/>input_nn.bin + reference.bin"]
+    check{{"check<br/>against reference.bin, or fsim vs vsim"}}
+
+    onnx --> nnc
+    onnx --> ref
+    art -.-> ref
+    ir --> vtac
+    vtac --> art
+
+    cfg -.-> comp
+    cfg -.-> hw
+    cfg -.-> simg
+    cfg -.-> fpga
+
+    art --> fsim
+    art --> vsim
+    art --> bmgen
+    sv --> vsim
+    sv --> synth
+    synth --> board
+    bmgen --> board
+
+    fsim --> check
+    vsim --> check
+    board --> check
+    ref --> check
+
+
+    classDef input fill:#eef1f5,stroke:#7a8698,stroke-width:1px,color:#1e2733
+    classDef step fill:#ffffff,stroke:#7a8698,stroke-width:1px,color:#1e2733
+    classDef data fill:#dde6f4,stroke:#3d6299,stroke-width:1.5px,color:#122744
+    classDef result fill:#eef1f5,stroke:#3d6299,stroke-width:1.5px,color:#122744
+
+    class onnx,ir,cfg input
+    class nnc,vtac,rtl,catest,fsim,vsim,synth,bmgen step
+    class art,ref,sv data
+    class board,check result
+
+    style inputs fill:none,stroke:#aab3c0,stroke-dasharray:4 4
+    style comp fill:none,stroke:#aab3c0
+    style hw fill:none,stroke:#aab3c0
+    style simg fill:none,stroke:#aab3c0
+    style fpga fill:none,stroke:#aab3c0
 ```
 
-1. **Compiler Phase**: The standalone Python compiler (`src/compiler`) reads a neural network representation (ONNX or a custom JSON VTA IR). It performs matrix partitioning, DRAM allocation, and generates VTA-specific instructions and micro-ops.
-2. **Artifact Generation**: The compiler outputs binary files (`.bin`) and memory initialization files (`.json`) into the `compiler_output/` directory.
-3. **Simulation Phase**: The simulators (`src/simulators`) read these artifacts to simulate the VTA execution, validating the compiler's output either functionally or cycle-accurately.
+Three things the diagram does not show:
+
+- **`config/<name>.json` is the single source of truth.** The same file
+  parameterizes the compiler, the generated C++ config header, the Chisel
+  elaboration and the synthesized bitstream, and all four must agree. Mill
+  enforces that by construction, since the config is a cross key rather than a
+  flag (the exception is importing a pre-built XSA, which it cannot check).
+- **The instruction and micro-op streams are the contract.** The compiler
+  encodes them, the Chisel RTL and the C++ model decode them, and the PS
+  software copies them verbatim. Their bit layout is fixed by the ISA and must
+  match across all three.
+- **All three back-ends run the same binaries.** `fsim` is the fast check,
+  `vsim` runs them through the real RTL under Verilator, and the board runs them
+  on silicon. ONNX models also get a golden output from ONNX Runtime to check
+  against; the raw IR fixtures have no golden, so `fsim` is compared to `vsim`
+  instead.
 
 ## Repository Map
 
-- `src/`: Core source code.
-  - `compiler/`: Python-based VTA compiler (TVM-independent).
-  - `simulators/`: VTA Simulators.
-    - `functional_simulator/`: Fast C++ functional simulator (and the Verilated/DPI backend).
-    - `cycle_accurate_simulator/`: Detailed Chisel-based hardware simulator.
-  - `fpga/`: FPGA synthesis flow and the PS-side baremetal runtime software.
-- `config/`: Contains `vta_config.json` defining the VTA hardware parameters, plus alternative configurations. See [Config Documentation](config/README.md).
-- `examples/`: Makefiles and sample networks to compile and simulate.
-- `tutorials/`: Jupyter notebooks detailing the compiler components.
-- `compiler_output/`, `simulators_output/`, `log_output/`: Default directories for generated artifacts, simulation results and run logs.
+| Path                                              | What it is                                                                                            | Docs                                                                             |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `modules/compiler/`                               | ONNX or VTA IR to VTA binaries. Python, TVM-independent.                                              | [readme](modules/compiler/README.md)                                             |
+| `modules/simulator/`                              | `fsim` (C++ model) and `vsim` (Verilator + DPI over the RTL).                                         | [readme](modules/simulator/README.md)                                            |
+| `modules/hardware/`                               | Chisel RTL: the cycle-accurate tests, and the SystemVerilog emitted for `vsim` and the FPGA.          | [readme](modules/hardware/README.md)                                             |
+| `modules/fpga/`                                   | Vivado synthesis and the ARM PS baremetal runtime.                                                    | [synthesis](modules/fpga/README.md), [software](modules/fpga/software/README.md) |
+| `config/`                                         | Hardware parameters: `vta_config.json` and alternatives.                                              | [readme](config/README.md)                                                       |
+| `examples/`                                       | `onnx/` models and `vta_ir/` fixtures, the axes the pipelines are crossed over.                       |                                                                                  |
+| `tutorials/`                                      | Notebooks walking through the compiler internals.                                                     | [readme](tutorials/README.md)                                                    |
+| `Makefile`, `build.mill`, `modules/pipeline.mill` | The build: a `make` front end over Mill, the cross keys, and the per-(model, config) pipeline traits. | [MILL.md](MILL.md)                                                               |
+| `out/`                                            | Mill's output tree, one directory per task.                                                           |                                                                                  |
 
-## Documentation Index
+Each module is addressable as a Mill module (`modules.compiler`,
+`modules.simulator`, ...). The `compiler_output/`, `reference_output/`,
+`simulators_output/` and `log_output/` directories only appear when driving the
+per-module Makefiles instead of Mill; everything Mill builds lands in `out/`.
 
-Explore the detailed documentation for each component of the `standalone-vta` ecosystem:
-
-- **Root Documentation**
-  - [Project Overview & Quickstart](README.md)
-  - [Configuration (`vta_config.json`)](config/README.md)
-
-- **Compiler (`src/compiler/`)**
-  - [Standalone VTA Compiler](src/compiler/README.md)
-  - [VTA Instructions & Operations Definition](src/compiler/vta_compiler/operations_definition/README.md)
-
-- **Simulators (`src/simulators/`)**
-  - [Simulators Architecture Overview](src/simulators/README.md)
-  - [Functional Simulator (C++)](src/simulators/functional_simulator/README.md)
-  - [Cycle-Accurate Simulator (Chisel)](src/simulators/cycle_accurate_simulator/README.md)
-    - [Simulator Test Documentation](src/simulators/cycle_accurate_simulator/src/test/documentation/test_documentation.md)
-    - [Simulator Testbench README](src/simulators/cycle_accurate_simulator/src/test/scala/simulatorTest/README.md)
-    - [Formal Verification README](src/simulators/cycle_accurate_simulator/src/test/scala/formal/README.md)
-
-- **Hardware & FPGA**
-  - [FPGA Implementation & IP Generation](src/fpga/README.md)
-  - [FPGA Runtime Software](src/fpga/software/README.md)
-- **Tutorials**
-  - [Tutorials Overview](tutorials/README.md)
+Going deeper on the hardware: [test documentation](modules/hardware/src/test/documentation/test_documentation.md),
+[testbench](modules/hardware/src/test/scala/simulatorTest/README.md),
+[formal verification](modules/hardware/src/test/scala/formal/README.md).
 
 ## Getting Started
 
-### 1. Prerequisites
+### 1. Setup
 
-Before setting up the environment, ensure you have the following installed on your host machine:
+The only prerequisite is [Pixi](https://pixi.prefix.dev/latest/installation/),
+which pins the whole toolchain:
 
-- **Pixi** installed on your host machine ([Installation Guide](https://pixi.prefix.dev/latest/installation/)).
-- **Vivado/Vitis 2025.2** installed on your host machine (only required for FPGA synthesis/implementation). Refer to the [Vitis Toolchain Setup Guide](https://toulouse-embedded-accel.github.io/HEAT/quickstarts/vitis-toolchain-setup/) for toolchain installation details.
+```bash
+git clone https://github.com/onera/standalone-vta.git
+cd standalone-vta
+pixi shell
+```
 
-#### Working Behind a Corporate Proxy
+The FPGA flows additionally need Vivado/Vitis 2025.2 on the host
+([setup guide](https://toulouse-embedded-accel.github.io/HEAT/quickstarts/vitis-toolchain-setup/)),
+sourced before use, plus a license for Versal boards:
 
-If you are working behind a corporate proxy, make sure to export the proxy settings and JVM options:
+```bash
+source /opt/Xilinx/Vitis/2025.2/settings64.sh
+export XILINXD_LICENSE_FILE=<port>@<server>   # or path/to/license.lic
+```
+
+<details>
+<summary>Behind a corporate proxy</summary>
 
 ```bash
 export http_proxy="http://<PROXY_HOST>:<PORT>"
@@ -96,48 +172,81 @@ export https_proxy="http://<PROXY_HOST>:<PORT>"
 export JAVA_TOOL_OPTIONS="-Dhttp.proxyHost=<PROXY_HOST> -Dhttp.proxyPort=<PORT> -Dhttps.proxyHost=<PROXY_HOST> -Dhttps.proxyPort=<PORT>"
 ```
 
-### 2. Environment Setup
+</details>
 
-Clone the repository and activate the Pixi environment:
+### 2. Quickstart
 
-```bash
-# Clone the repository
-git clone https://github.com/onera/standalone-vta.git
-cd standalone-vta
-
-# Start the environment shell
-pixi shell
-```
-
-#### Hardware Implementation
-
-If you are using the hardware implementation, you need to source the Vitis 2025.2 settings script and optionally configure your Xilinx license (especially if targeting a Versal board):
+The root `Makefile` wraps the Mill build, so a first run needs no knowledge of
+Mill. Run it from the repository root, inside the Pixi environment.
 
 ```bash
-# Source Vitis 2025.2 settings
-source /opt/Xilinx/Vitis/2025.2/settings64.sh
-
-# Configure Xilinx License (if required)
-export XILINXD_LICENSE_FILE=<port>@<server> # or path/to/license.lic
+make            # or `make help`: list every target and the current settings
 ```
 
-### 3. Run an Example
+| Target            | What it does                                                                            |
+| ----------------- | --------------------------------------------------------------------------------------- |
+| `make compile`    | Compile the ONNX model to VTA binaries (`nn_compiler` + `vta_compiler`).                |
+| `make fsim`       | Run the functional (C++) simulation and check it against the ONNX reference.            |
+| `make vsim`       | Run the cycle-accurate (Verilated RTL) simulation and check it the same way.            |
+| `make synthesis`  | Run the Vivado synthesis for the target board (bitstream + XSA).                        |
+| `make baremetal`  | Create the Vitis workspace with the baremetal applications.                             |
+| `make inspect`    | Show every task available for the current model and config, with its description.       |
+| `make check_onnx` | Run every model in `examples/onnx/` through the functional simulation, on `vta_config`. |
+| `make check_irs`  | Run every raw VTA IR fixture through both simulators and compare them.                  |
+| `make tests`      | Run the Chisel, synthesis and baremetal-codegen test suites (slow, ~20 min).            |
 
-Once inside the environment (after running `pixi shell`), you can use the `examples/Makefile` to run full end-to-end flows (Compiler -> Functional Simulator).
+Each target compiles whatever it depends on if it is stale, so `make fsim` on a
+fresh clone compiles the model first. A typical first run:
 
 ```bash
-cd examples
-# View available targets
-make help
-
-# Run a simple 16x16 matrix multiplication example
-make test_gemm
-
-# Compile and simulate a simple neural network
-make compile_and_run ONNX_FILE=onnx/lenet5.onnx
+make fsim     # the default model and config, functional simulation
+make vsim     # the same model through the Chisel RTL
 ```
 
-This will:
+Four variables select what is being built:
 
-1. Run the compiler, placing binaries in `../compiler_output/`.
-2. Run the functional simulator, reading those binaries and placing logs in `../log_output/`.
+| Variable   | Default                            | Meaning                                                                  |
+| ---------- | ---------------------------------- | ------------------------------------------------------------------------ |
+| `ONNX`     | `examples/onnx/qyolo_pattern.onnx` | The ONNX model to compile and run. Its basename is a cache key.          |
+| `CONFIG`   | `vta_config`                       | The hardware configuration, from `config/<CONFIG>.json`.                 |
+| `BOARD`    | `zcu104`                           | The FPGA board, from `modules/fpga/boards/<BOARD>.json`.                 |
+| `DDR_BASE` | `0x100000`                         | DDR base address baked into the baremetal codegen. Must match the board. |
+
+```bash
+make CONFIG=vta_w8b fsim
+make ONNX=examples/onnx/qyolo.onnx CONFIG=vta_w8b vsim
+make BOARD=vek280 CONFIG=vta_w8b synthesis
+```
+
+`make baremetal` additionally takes `RUNNER` (default `run_nn run_nn_uart`) and
+`DATA_LOADER` (default `elf sd`), which choose the baremetal applications and
+how the model data reaches DDR:
+
+```bash
+make RUNNER=run_nn DATA_LOADER=tcl baremetal
+```
+
+The available values are read from the filesystem: any `.onnx` under
+`examples/onnx/` (or anywhere else - `ONNX` takes any path), any
+`config/*.json`, any `modules/fpga/boards/*.json`.
+
+Artifacts are cached per (model, config) and per (config, board), so switching
+any of the three never rebuilds what the others produced, and switching back
+finds the earlier results. Only one model is addressable at a time; building
+several in one command needs the Mill entry points in [MILL.md](MILL.md).
+
+To drop the cached artifacts:
+
+```bash
+make clean          # the current (model, config) run artifacts only
+make cleaner        # every model's, every config's (the whole out/run tree)
+make clean-target   # this (config, board) FPGA cache
+```
+
+### 3. Going further
+
+The Makefile covers one model through the default pipeline. Everything else -
+several models or configs side by side, the raw VTA IR fixtures, the individual
+FPGA and Vitis tasks, the on-board runners, the post-synthesis gate-level check
+and the Chisel test suites - is driven with `./mill` and documented in
+[MILL.md](MILL.md).
