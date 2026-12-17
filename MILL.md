@@ -244,6 +244,7 @@ of these tasks exist on `run[...]`, on `default`, and on
 | `check`                     | command | Run both simulators on the same cached compile and byte-compare their outputs.        |
 | `runFsim` / `runVsim`       | command | Run one simulator on `--input` and write its output to `--output`. No reference check. |
 | `layerDumps`                | cached  | Per-layer fsim goldens (`--dump-layers`), shared by the debug and post-synth flows.   |
+| `compareLayers`             | command | Check every `layerDumps` layer (and pre-rescale accumulator) against the NumPy reference engine. |
 | `genBaremetal`              | cached  | The baremetal PS headers (`nn_exec_plan.h`, `nn_ddr_map.h`, ...). No Vivado needed.   |
 | `genBaremetalDebug`         | cached  | `genBaremetal` plus the debug maps, wired to `layerDumps`.                            |
 | `sdCard` / `sdCardDebug`    | command | Stage the `.bin` set (and, for `Debug`, the goldens) for a FAT32 card.                |

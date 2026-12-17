@@ -29,7 +29,8 @@ class BlockPaddingTest extends AnyFlatSpec with Matchers with OptionValues {
   private val Dense = C.toLong * H * W // 100352
   private val Padded = roundUp(N.toLong) * roundUp(C.toLong) // 102400
 
-  /** A layer row with the shape above; only the fields these paths read vary. */
+  /** A layer row with the shape above; only the fields these paths read vary.
+    */
   private def layerDep(
     processor: String,
     reshape: String,
@@ -101,11 +102,8 @@ class BlockPaddingTest extends AnyFlatSpec with Matchers with OptionValues {
 
   "a qadd over block-tiled buffers" should
     "count the padded elements, not C*H*W" in {
-      val order = Seq(
-        (0, "vta", "ConvA"),
-        (1, "vta", "ConvB"),
-        (2, "qadd", "Add")
-      )
+      val order =
+        Seq((0, "vta", "ConvA"), (1, "vta", "ConvB"), (2, "qadd", "Add"))
       val deps = Map(
         "ConvA" -> layerDep("vta", "im2row", Nil),
         "ConvB" -> layerDep("vta", "im2row", Nil),
@@ -139,9 +137,10 @@ class BlockPaddingTest extends AnyFlatSpec with Matchers with OptionValues {
       layerInfo("ConvA", Padded, 0x1000L, "im2row"),
       layerInfo("ConvB", Padded, 0x100000L, "im2row")
     )
-    val cat = plan(order, deps, layers, Map("Cat" -> 0x200000L)).steps
-      .collectFirst { case s: ConcatStep => s }
-      .value
+    val cat =
+      plan(order, deps, layers, Map("Cat" -> 0x200000L)).steps.collectFirst {
+        case s: ConcatStep => s
+      }.value
 
     cat.nRows shouldBe roundUp(N.toLong) // 800
     cat.nRowsValid shouldBe N.toLong // 784
@@ -162,9 +161,10 @@ class BlockPaddingTest extends AnyFlatSpec with Matchers with OptionValues {
       layerInfo("ConvA", Padded, 0x1000L, "im2row"), // padded  -> bit clear
       layerInfo("PoolB", Dense, 0x100000L, "int32") // compact -> bit set
     )
-    val cat = plan(order, deps, layers, Map("Cat" -> 0x200000L)).steps
-      .collectFirst { case s: ConcatStep => s }
-      .value
+    val cat =
+      plan(order, deps, layers, Map("Cat" -> 0x200000L)).steps.collectFirst {
+        case s: ConcatStep => s
+      }.value
 
     cat.compactMask shouldBe 0x2 // branch 1 only
     cat.nRowsValid shouldBe N.toLong // the compact branch's real rows
@@ -184,9 +184,10 @@ class BlockPaddingTest extends AnyFlatSpec with Matchers with OptionValues {
       layerInfo("ConvA", Padded, 0x1000L, "im2row"),
       layerInfo("ConvB", roundUp(N.toLong) * roundUp(40L), 0x100000L, "im2row")
     )
-    val cat = plan(order, deps, layers, Map("Cat" -> 0x200000L)).steps
-      .collectFirst { case s: ConcatStep => s }
-      .value
+    val cat =
+      plan(order, deps, layers, Map("Cat" -> 0x200000L)).steps.collectFirst {
+        case s: ConcatStep => s
+      }.value
 
     cat.channels shouldBe Seq(C, 40)
     cat.compactMask shouldBe 0 // both padded for their own channel count
@@ -212,11 +213,8 @@ class BlockPaddingTest extends AnyFlatSpec with Matchers with OptionValues {
 
   "the CPU-op scratch allocator" should
     "size a qadd output for the padded element count" in {
-      val order = Seq(
-        (0, "vta", "ConvA"),
-        (1, "vta", "ConvB"),
-        (2, "qadd", "Add")
-      )
+      val order =
+        Seq((0, "vta", "ConvA"), (1, "vta", "ConvB"), (2, "qadd", "Add"))
       val deps = Map(
         "ConvA" -> layerDep("vta", "im2row", Nil),
         "ConvB" -> layerDep("vta", "im2row", Nil),

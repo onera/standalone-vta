@@ -12,7 +12,7 @@ channels = ["conda-forge", "pytorch", "nvidia"]
 platforms = ["linux-64", "win-64"]
 
 [activation.env]
-MILL_VERSION = "1.1.8-jvm"
+MILL_VERSION = "1.4.1-jvm"
 MILL_COMPLETION_FZF = "yes" # enables fzf in the mill-completion shell script, switch to no for basic tab completion
 # Verilator (from conda-forge) bakes CXX = <conda c++> into verilated.mk, and
 # that compiler uses a conda sysroot that does not search /usr/include. Point it
@@ -21,7 +21,7 @@ MILL_COMPLETION_FZF = "yes" # enables fzf in the mill-completion shell script, s
 # fails with "zlib.h: No such file or directory".
 CPPFLAGS = "-I$CONDA_PREFIX/include"
 LDFLAGS = "-L$CONDA_PREFIX/lib"
-# The training package is imported as `src.training` from the workspace root.
+# The training package is imported as `modules.training` from the workspace root.
 PYTHONPATH = "$PIXI_PROJECT_ROOT"
 
 # --- Default environment ---------------------------------------------------
@@ -50,6 +50,9 @@ fzf = "*"          # fzf-powered mill tab-completion (tools/completions/mill-com
 
 # --- Host / FPGA serial comms ---
 pyserial = ">=3.5"
+
+# --- Python tests (modules/<module>/tests, run by `./mill modules.<module>.test`) ---
+pytest = "<9" # executorch 1.2.0 (training env) requires pytest<9
 
 # Linux-only tools (no win-64 conda-forge build). gawk is used by Vivado and the
 # `make help` target.

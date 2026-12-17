@@ -790,4 +790,6 @@ example pipeline use):
 compiles the real `driver/src/vta_cpu_ops.cc` against stubs in `test/host/` and
 checks it against the functional simulator's header-only reference on synthetic
 inputs. No board, no model, and no fsim run needed - just a host `g++`, which
-makes it the fastest way to catch a CPU-op regression.
+makes it the fastest way to catch a CPU-op regression. Through Mill,
+`./mill modules.fpga.software.testCpuOps` runs the same target with the binary
+in the task's `out/` dir; `make tests` at the repo root includes it.

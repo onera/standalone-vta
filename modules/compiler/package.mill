@@ -2,6 +2,7 @@ package build.modules.compiler
 
 import mill.*
 import mill.api.BuildCtx
+import mill.api.Args
 import os.Shellable
 
 /** The Python compiler: ONNX model -> VTA IR -> instruction/uop/data .bin
@@ -30,10 +31,23 @@ object `package` extends Module { m =>
   def checkMain = moduleDir / "reference_computation" / "check_bin.py"
   def genIrInputsMain = moduleDir / "utils" / "gen_ir_inputs.py"
   def compareMain = moduleDir / "reference_computation" / "compare_bin.py"
+  def compareLayersMain =
+    moduleDir / "reference_computation" / "compare_layers.py"
 
   /** The python the compiler stages run under: whatever is first on PATH.
     */
   def python: Shellable = build.python
+
+  /** Run the compiler's Python tests (`modules/compiler/tests`) with pytest.
+    *
+    * Always runs, in the default pixi env; fails when a test fails.
+    *
+    * @param args
+    *   extra pytest flags, e.g. `-k alu -v`.
+    */
+  def test(args: Args) = Task.Command {
+    build.pytest(python, moduleDir / "tests", args.value, Task.env)
+  }
 
   /** The compiler stages as methods on a plain value, obtained from [[runner]].
     *
@@ -87,8 +101,11 @@ object `package` extends Module { m =>
     ): Unit = {
       val directArgs =
         if (directConv)
-          Seq("--direct-conv", "--direct-conv-max-work",
-              directConvMaxWork.toString)
+          Seq(
+            "--direct-conv",
+            "--direct-conv-max-work",
+            directConvMaxWork.toString
+          )
         else Seq.empty
       exec(
         nnCompilerMain,
@@ -124,8 +141,15 @@ object `package` extends Module { m =>
       foldInpZp: Boolean = false
     ): os.Path = {
       os.makeDir.all(dest)
-      nnCompile(onnx, config, dest, directConv, directConvMaxWork, aliasInp,
-                foldInpZp)
+      nnCompile(
+        onnx,
+        config,
+        dest,
+        directConv,
+        directConvMaxWork,
+        aliasInp,
+        foldInpZp
+      )
       vtaCompile(config, dest)
       dest
     }
@@ -194,6 +218,24 @@ object `package` extends Module { m =>
     /** Byte-compare two simulator outputs; throws when they differ. */
     def runCompare(a: os.Path, b: os.Path): Unit =
       exec(compareMain, Seq(a.toString, b.toString))
+
+    /** Compare every layer of a `--dump-layers` fsim run with the NumPy
+      * reference engine, bit for bit; throws on any mismatch.
+      */
+    def runCompareLayers(
+      onnx: os.Path,
+      config: os.Path,
+      compDir: os.Path,
+      refDir: os.Path,
+      dumpDir: os.Path
+    ): Unit =
+      exec(
+        compareLayersMain,
+        Seq(onnx.toString, config.toString),
+        compDir = Some(compDir),
+        refDir = Some(refDir),
+        simDir = Some(dumpDir)
+      )
   }
 
   /** The compiler stages, ready to call: resolve it inside a `Task {}` block

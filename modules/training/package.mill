@@ -1,0 +1,46 @@
+package build.modules.training
+
+import mill.*
+import mill.api.Args
+import mill.api.BuildCtx
+
+/** Quantization-aware training and QLinear ONNX export (Python, PyTorch).
+  *
+  * The training stack lives only in the `training` pixi env, so this module
+  * runs its Python there rather than through `build.python`.
+  */
+object `package` extends Module {
+
+  /** The training env's python: torch, torchvision and torchao are only there.
+    */
+  def python: os.Shellable = Seq("pixi", "run", "-e", "training", "python")
+
+  def train(args: Args) = Task.Command {
+    os.proc(python, "-m", "modules.training.train", args.value)
+      .call(
+        cwd = BuildCtx.workspaceRoot,
+        env = Task.env,
+        stdout = os.Inherit,
+        stderr = os.Inherit
+      )
+  }
+
+  /** Run the training tests (`modules/training/tests`) with pytest.
+    *
+    * Always runs, in the `training` pixi env (first use downloads PyTorch);
+    * fails when a test fails.
+    *
+    * @param args
+    *   extra pytest flags, e.g. `-k onnx -v`.
+    */
+  def test(args: Args) = Task.Command {
+    // no:rerunfailures: that optional plugin's socket setup fails in some
+    // sandboxes (see modules/training/README.md); harmless when absent.
+    build.pytest(
+      python,
+      moduleDir / "tests",
+      Seq("-p", "no:rerunfailures") ++ args.value,
+      Task.env
+    )
+  }
+}

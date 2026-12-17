@@ -470,7 +470,9 @@ object ExecPlanResolver {
             resolvedCpuOut
           )
           val n =
-            roundUp((ld.tensorH * ld.tensorW).toLong) * roundUp(ld.tensorCh.toLong)
+            roundUp((ld.tensorH * ld.tensorW).toLong) * roundUp(
+              ld.tensorCh.toLong
+            )
           Seq(DequantStep(stepIdx, layerName, inp, n, ld.scaleA, ld.offsetA))
         } else if (processor == "quant" && ldOpt.isDefined) {
           val ld = ldOpt.get

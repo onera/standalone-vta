@@ -92,13 +92,14 @@ gen-test_gemm:
 # functional simulator's header-only reference (cpu_functions.h) on synthetic
 # inputs. Needs no compiler output, no board, no fsim run - just g++.
 FSIM_INC = ../../simulator/include
+TEST_BUILD ?= build
 test-cpu-ops:
-	@mkdir -p build
+	@mkdir -p $(TEST_BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wno-unused -ffp-contract=off \
 		test/test_cpu_ops.cc driver/src/vta_cpu_ops.cc \
 		-Itest/host -Idriver/include -I$(FSIM_INC) \
-		-o build/test_cpu_ops
-	./build/test_cpu_ops
+		-o $(TEST_BUILD)/test_cpu_ops
+	$(TEST_BUILD)/test_cpu_ops
 
 build/vitis_proj: $(GEN)
 	vitis -s host/create_vitis_workspace.py \

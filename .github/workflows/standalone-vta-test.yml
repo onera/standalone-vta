@@ -42,6 +42,10 @@ jobs:
           activate-environment: true
       - name: Test VTA compiler and functional simulator
         run: ./mill 'examples.onnx[lenet5,vta_config].fsim'
+      - name: Run compiler Python tests
+        run: ./mill modules.compiler.test
+      - name: Run PS CPU-op tests against fsim
+        run: ./mill modules.fpga.software.testCpuOps
 
   chisel-unittests:
     runs-on: ubuntu-latest
