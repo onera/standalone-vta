@@ -146,7 +146,10 @@ a model to `examples/onnx/`, a fixture to `examples/vta_ir/` or a board JSON to
 ### Global options
 
 Anything that is not a cross axis is passed as a JVM property. These also supply
-the default cross keys, which is why they matter before you run anything:
+the default cross keys, which is why they matter before you run anything. The
+defaults live in `config/mill-defaults.properties`; adding an option means adding
+a line there (and its `Task.Input`), which re-runs only the tasks that read it -
+never synthesis:
 
 | Property                | Default                     | Effect                                                                                                    |
 | ----------------------- | --------------------------- | --------------------------------------------------------------------------------------------------------- |
@@ -154,16 +157,51 @@ the default cross keys, which is why they matter before you run anything:
 | `vta.config.file`       | `vta_config.json`           | Config for the flat, non-crossed tasks, and the config segment of `run[]` / `targets[]`.                  |
 | `vta.board.name`        | `zcu104`                    | Board for the pipeline tasks that need one, and the board segment of `targets[]`.                         |
 | `vta.ddr.base`          | `0x0`                       | DDR base address baked into the baremetal codegen. Must match the board.                                  |
+| `vta.sd.drive`          | `0:/`                       | FatFs volume the `sd` data loader reads from.                                                             |
+| `vta.sd.dir`            | model name                  | Folder on the SD card holding the model's files.                                                          |
+| `vta.heap.size`         | `0x800000`                  | Heap size written into a generated app's linker script.                                                   |
+| `vta.app.opt`           | `O0`                        | Optimization level of the generated app (O0, O1, O2, O3, Os). Above O0 adds `-ffp-contract=off`, so results stay bit-identical to fsim. O2 runs the CPU steps ~4x faster. |
+| `vta.uart.baud`         | `115200`                    | PS UART rate of both the app and `uart_nn.py`. A change needs `buildVitisApp` + `flashBoard`.             |
 | `vta.verilator.threads` | `4`                         | Verilator build threads. Changing it invalidates the `vsim` tasks.                                        |
 | `vta.vivado.jobs`       | `4`                         | Vivado parallel jobs. A runtime flag: changing it does not invalidate anything.                           |
 | `vta.xil.out`           | unset                       | Shallow root for the heavy Vivado/Vitis trees (`<dir>/<config>/<board>/`), for Windows long-path limits.  |
+
+#### The AXI width is a config, not an option
+
+The width of the VTA's AXI master to DRAM used to be `-Dvta.axi.bits`. It is now
+declared by the config JSON, as `"LOG_AXI_BITS": 7` for 128 bits; absent means
+64. Each width therefore has its own config file and its own cross key:
+
+| 64-bit | 128-bit |
+|---|---|
+| `vta_config` | `vta_config_a128` |
+| `vta_w8b` | `vta_w8b_a128` |
+| `vta_config_8b` | `vta_config_8b_a128` |
+| `vta_8b_block32` | `vta_8b_block32_a128` |
+
+```bash
+./mill "targets[vta_config,zcu104].synth"       # 64-bit
+./mill "targets[vta_config_a128,zcu104].synth"  # 128-bit, a separate cache
+```
+
+It moved because a flag is not part of a config's identity: both widths wrote to
+`out/targets/<config>/<board>/synth.dest`, so synthesising one silently discarded
+the other. As cross keys they coexist. Passing `-Dvta.axi.bits` is now an error
+rather than being ignored, since a flag read by nothing produces a build you
+believe is something else.
+
+Two things to know. The width reaches the compiler and the model data not at all
+(it only re-emits the RTL and the C-side bus constant), so a 128-bit leg can
+reuse a 64-bit config's SD card. And `sdDir` still defaults to the model name
+alone, so an `_a128` config stages to the same SD folder as its sibling - pass
+`-Dvta.sd.dir=<model>_<config>` when that matters.
 
 #### Pinning options between runs
 
 Rather than repeating `-Dvta.*` flags on every invocation, persist them:
 
 ```bash
-./mill configure vta.board.name=te0803 vta.ddr.base=0x10000000
+./mill configure vta.board.name=zcu104 vta.ddr.base=0x10000000
 ```
 
 This writes a generated, git-ignored `.mill-jvm-opts` at the repository root,
@@ -199,6 +237,7 @@ of these tasks exist on `run[...]`, on `default`, and on
 | `fsim`                      | command | Run the functional (C++) simulator, then check against the reference.                 |
 | `vsim`                      | command | Run the Verilated RTL simulator, then check against the reference.                    |
 | `check`                     | command | Run both simulators on the same cached compile and byte-compare their outputs.        |
+| `runFsim` / `runVsim`       | command | Run one simulator on `--input` and write its output to `--output`. No reference check. |
 | `layerDumps`                | cached  | Per-layer fsim goldens (`--dump-layers`), shared by the debug and post-synth flows.   |
 | `genBaremetal`              | cached  | The baremetal PS headers (`nn_exec_plan.h`, `nn_ddr_map.h`, ...). No Vivado needed.   |
 | `genBaremetalDebug`         | cached  | `genBaremetal` plus the debug maps, wired to `layerDumps`.                            |
@@ -206,6 +245,8 @@ of these tasks exist on `run[...]`, on `default`, and on
 | `createVitisProject`        | command | Add this model's app components to the (config, board) Vitis workspace.               |
 | `createVitisProjectFromXsa` | command | Same, from an XSA you already have, with no Vivado run.                               |
 | `addVitisDebugApps`         | command | Add the on-board isolation apps (`run_nn_debug`, `run_nn_cpu_debug`).                 |
+| `buildVitisApp`             | command | Add the app component for a runner/loader and build its ELF.                          |
+| `flashBoard`                | command | Program the bitstream and a built app over JTAG and start it.                         |
 | `runUart`                   | command | Drive a board running `run_nn_uart` over a serial port and check its output.          |
 | `postSynth`                 | command | Gate-level xsim check of a layer subset against the fsim goldens.                     |
 

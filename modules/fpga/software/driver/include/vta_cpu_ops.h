@@ -14,13 +14,18 @@ struct NnConcatStep {
   std::uint32_t out;
   std::uint32_t n_rows; /* H * W spatial positions (multiple of block) */
   std::uint32_t
-      n_ch_per_inp; /* channels per input branch (multiple of block) */
+      n_ch_per_inp; /* channels per input branch, not padded */
   int nb_inp;
   float scales[4];
   std::int32_t zps[4];
   float out_scale;
   std::int32_t out_zp;
   std::uint32_t block; /* VTA block size (BLOCK_IN = BLOCK_OUT) */
+  /* Unpadded row count, read by compact branches; 0 means n_rows. */
+  std::uint32_t n_rows_valid;
+  /* Bit p set when branch p stores its final partial row-block compactly, as
+     (n_rows_valid mod block) x block blocks, instead of padding it. */
+  std::uint32_t compact_mask;
 };
 
 struct NnDequantStep {
@@ -70,6 +75,12 @@ struct NnIm2RowStep {
   std::uint32_t out_h;    /* output height after im2row                       */
   std::uint32_t out_w;    /* output width  after im2row                       */
   std::uint32_t block;    /* VTA block size (BLOCK_IN = BLOCK_OUT)            */
+  /* Fused rescale of the producer's OUT: 0 => src is already compact int8
+     (a preceding NN_STEP_RESCALE ran). Nonzero => src is the raw int32 OUT and
+     each element is requantized clamp_i8(nearbyint(x*rescale_scale)+
+     rescale_offset) before use - identical to run_rescale then this step. */
+  float rescale_scale;
+  std::int32_t rescale_offset;
 };
 
 /* In-place INT32→INT8 rescale of a VTA OUT buffer.
@@ -89,18 +100,24 @@ struct NnRescaleStep {
    int32 (sign-extend) and subtracts the consumer's zero-point, writing the
    layer's ACC buffer - the runtime equivalent of the functional simulator's
    int32 chaining (fsim_nn.cc: convert_vector_type<int32> + subtract_offset).
-   Spatial padding (pad != {0,0,0,0}) is not yet implemented (warned, skipped).
+   With spatial padding (pad != {0,0,0,0}) it rebuilds the padded, re-blocked
+   matrix, filling padded positions with -128 (int8 min, i.e. -inf for the
+   max-pool that consumes it), as fsim's pad_matrix does.
  */
 struct NnInt32ChainStep {
   std::uint32_t src_addr; /* producer OUT buffer (compact int8, post-rescale) */
   std::uint32_t dst_addr; /* this layer's ACC buffer (int32) */
   std::uint32_t n_elems; /* element count = tensor_ch*tensor_h*tensor_w       */
   std::int32_t offset_a; /* zero-point to subtract from source values         */
-  std::int32_t pad[4];   /* {top, left, bottom, right}; nonzero not supported */
+  std::int32_t pad[4];   /* {top, left, bottom, right}                        */
   std::uint32_t
-      tensor_ch; /* C - input channels (for padding, when supported)  */
+      tensor_ch; /* C - input channels (for padding)                  */
   std::uint32_t tensor_h; /* H - input height */
   std::uint32_t tensor_w; /* W - input width */
+  /* Fused rescale of the producer's OUT (see NnIm2RowStep). 0 => src is compact
+     int8; nonzero => src is the raw int32 OUT, requantized before widening. */
+  float rescale_scale;
+  std::int32_t rescale_offset;
 };
 
 /* Floating-point ConvTranspose (transposed convolution / deconvolution).

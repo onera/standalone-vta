@@ -115,6 +115,29 @@ object DefaultXilinxConfigEmitter extends EmitterApp(new DefaultPynqConfig) {
 
 }
 
+object WideXilinxConfigEmitter extends EmitterApp(new WideFpgaConfig) {
+  override val defaultDir = os.RelPath("build") / "emitted" / "vta-xilinx-shell"
+  ChiselStage.emitSystemVerilogFile(
+    new XilinxShell,
+    args = Array("--target-dir", outputDir.toString(), "--split-verilog"),
+    firtoolOpts = Array(
+      "--lowering-options=disallowLocalVariables,disallowPackedArrays,mitigateVivadoArrayIndexConstPropBug"
+    )
+  )
+
+  writeTclScript(
+    target = outputDir,
+    vendor = "onera",
+    name = "VTA",
+    version = "0.2.0",
+    topModule = "VTAXilinxShell",
+    displayName = "VTA_" + params(CoreKey).target,
+    description =
+      "Versatile Tensor Accelerator - Xilinx shell (AXI4-Lite ctrl + AXI4 DRAM)" + getConfig
+  )
+
+}
+
 /** Emit the XilinxDebugShell with probes for on-board ILA debug flow
   */
 object DebugXilinxConfigEmitter extends EmitterApp(new DefaultPynqConfig) {
@@ -144,6 +167,16 @@ object DebugXilinxConfigEmitter extends EmitterApp(new DefaultPynqConfig) {
 /** Emit the VTA Test for DPI simulation
   */
 object TestDefaultPynqConfigEmitter extends EmitterApp(new DefaultPynqConfig) {
+  override val defaultDir = os.RelPath("build/emitted/vta-sim-shell")
+
+  ChiselStage.emitSystemVerilogFile(
+    new Test,
+    args = Array("--target-dir", outputDir.toString())
+  )
+
+  println(s"[EmitVTAShell] Simulation files written to $outputDir/")
+}
+object Test128bBusConfigEmitter extends EmitterApp(new WideFpgaConfig) {
   override val defaultDir = os.RelPath("build/emitted/vta-sim-shell")
 
   ChiselStage.emitSystemVerilogFile(
@@ -220,4 +253,30 @@ object TestDefaultF1Config extends EmitterApp(new DefaultF1Config) {
 object TestDefaultDe10Config extends EmitterApp(new DefaultF1Config) {
   implicit val p: Parameters = new DefaultDe10Config
   ChiselStage.emitSystemVerilog(new Test, args)
+}
+
+object XilinxSplitShellEmitter extends EmitterApp(new DefaultPynqConfig) {
+
+  override val defaultDir =
+    os.RelPath("build") / "emitted" / "vta-xilinx-split-shell"
+  ChiselStage.emitSystemVerilogFile(
+    new XilinxSplitShell,
+    args = Array("--target-dir", outputDir.toString(), "--split-verilog"),
+    firtoolOpts = Array(
+      "--lowering-options=disallowLocalVariables,disallowPackedArrays,mitigateVivadoArrayIndexConstPropBug"
+    )
+  )
+
+  writeTclScript(
+    target = outputDir,
+    vendor = "onera",
+    name = "VTA_split",
+    version = "0.2.0",
+    topModule = "VTAXilinxShell",
+    displayName = "VTA_split_" + params(CoreKey).target,
+    description =
+      "Versatile Tensor Accelerator - Xilinx shell (AXI4-Lite ctrl + AXI4 DRAM)" + getConfig,
+    // XilinxSplitShell exposes one m_axi_gmem_<i> per read client.
+    nMemPorts = params(ShellKey).vmeParams.nReadClients
+  )
 }

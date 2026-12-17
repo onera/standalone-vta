@@ -33,14 +33,6 @@ import scala.math.pow
 class CoreConfig
     extends Config((site, here, up) => { case CoreKey =>
       DefaultCoreConfig.config
-    // val configFileName =
-    //   System.getProperty("vta.config.file", "vta_config.json")
-    // val useResources =
-    //   System.getProperty("vta.config.fromResources", "false").toBoolean
-    // val decodedJson = parseConfigJson(configFileName, fromResources = useResources).get
-    // val target = decodedJson("TARGET")
-    // val params = getConfigParametersFromMap(decodedJson)
-    // CoreConfig.coreParams(params, target)
     })
 
 object DefaultCoreConfig {
@@ -95,9 +87,10 @@ object CoreConfig {
       accMemDepth = (params("LOG_ACC_BUFF_SIZE") * pow(2, 3).toInt) / (params(
         "LOG_BATCH"
       ) * params("LOG_BLOCK") * params("LOG_ACC_WIDTH")),
-      outMemDepth = (params("LOG_INP_BUFF_SIZE") * pow(2, 3).toInt) / (params(
+      // OUT drains ACC, and the compiler sizes it like ACC.
+      outMemDepth = (params("LOG_ACC_BUFF_SIZE") * pow(2, 3).toInt) / (params(
         "LOG_BATCH"
-      ) * params("LOG_BLOCK") * params("LOG_INP_WIDTH")),
+      ) * params("LOG_BLOCK") * params("LOG_ACC_WIDTH")),
       instQueueEntries = 512
     )
 }

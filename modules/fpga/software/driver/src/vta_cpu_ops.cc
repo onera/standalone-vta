@@ -10,12 +10,43 @@
 #include "vta_hw_config.h"
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 extern "C" {
 #include "xil_printf.h"
 }
 
 static inline std::int8_t clamp_i8(std::int64_t v) {
   return static_cast<std::int8_t>(v < -128 ? -128 : (v > 127 ? 127 : v));
+}
+
+/* Element `i` of a producer OUT buffer, as the compact int8 value a downstream
+   reshape consumes. scale == 0: the buffer was already compacted by a
+   NN_STEP_RESCALE, read it straight as int8. scale != 0: the buffer still holds
+   the raw int32 VTA output; requantize exactly as run_rescale would
+   (clamp_i8(nearbyint(x*scale) + offset), double math) so the fused path is
+   bit-identical to run_rescale followed by the reshape. */
+static inline std::int64_t rescaled_src(std::uintptr_t base, std::uint32_t i,
+                                        float scale, std::int32_t offset) {
+  if (scale == 0.0f)
+    return reinterpret_cast<const std::int8_t *>(base)[i];
+  const auto *s32 = reinterpret_cast<const vta_out_t *>(base);
+  return clamp_i8(static_cast<std::int64_t>(std::nearbyint(
+                      static_cast<double>(s32[i]) *
+                      static_cast<double>(scale))) +
+                  offset);
+}
+
+/* Offset of (row, ch) inside one concat branch. A `compact` branch stores its
+   final partial row-block as (n_valid mod B) x B blocks instead of B x B. */
+static inline std::uint32_t branch_off(std::uint32_t row, std::uint32_t ch,
+                                       std::uint32_t cblk, std::uint32_t B,
+                                       std::uint32_t n_valid, bool compact) {
+  const std::uint32_t full = (n_valid / B) * B;
+  if (!compact || row < full)
+    return ((row / B) * cblk + ch / B) * B * B + (row % B) * B + (ch % B);
+  const std::uint32_t tail = n_valid - full;
+  return (n_valid / B) * cblk * B * B + ((ch / B) * tail + (row - full)) * B +
+         (ch % B);
 }
 
 namespace vta {
@@ -60,32 +91,61 @@ void run_concat(const NnConcatStep &d) {
 
   const float inv_out_scale = 1.0f / d.out_scale;
   const std::uint32_t blk = d.block;
-  const std::uint32_t blk2 = blk * blk;
-  const std::uint32_t n_rb = d.n_rows / blk;
-  const std::uint32_t n_cb = d.n_ch_per_inp / blk;
-  const std::uint32_t tot_cb = n_cb * static_cast<std::uint32_t>(d.nb_inp);
 
-  for (std::uint32_t rb = 0u; rb < n_rb; ++rb) {
-    for (int p = 0; p < d.nb_inp; ++p) {
-      const float rescale_p = d.scales[p] * inv_out_scale;
-      const auto *src = reinterpret_cast<const std::int8_t *>(
-                            static_cast<std::uintptr_t>(d.inp[p])) +
-                        rb * n_cb * blk2;
-      std::int8_t *dst =
-          out + (rb * tot_cb + static_cast<std::uint32_t>(p) * n_cb) * blk2;
-      for (std::uint32_t cb = 0u; cb < n_cb; ++cb) {
-        const std::int8_t *s_blk = src + cb * blk2;
-        std::int8_t *d_blk = dst + cb * blk2;
-        for (std::uint32_t e = 0u; e < blk2; ++e) {
-          std::int64_t q =
-              static_cast<std::int64_t>(std::nearbyintf(
-                  rescale_p *
-                  static_cast<float>(static_cast<std::int32_t>(s_blk[e]) -
-                                     d.zps[p]))) +
-              d.out_zp;
-          d_blk[e] = clamp_i8(q);
-        }
+  for (int p = 0; p < d.nb_inp; ++p) {
+    const float rescale_p = d.scales[p] * inv_out_scale;
+    const std::int32_t zp = d.zps[p];
+    const auto *src = reinterpret_cast<const std::int8_t *>(
+        static_cast<std::uintptr_t>(d.inp[p]));
+
+    const std::uint32_t n_valid = d.n_rows_valid ? d.n_rows_valid : d.n_rows;
+    const bool compact_p =
+        ((d.compact_mask >> static_cast<std::uint32_t>(p)) & 1u) != 0u &&
+        (n_valid % blk) != 0u;
+
+    /* One requantized element, the arithmetic being identical either way. */
+    auto conv = [&](std::int8_t v) {
+      const std::int64_t q =
+          static_cast<std::int64_t>(std::nearbyintf(
+              rescale_p *
+              static_cast<float>(static_cast<std::int32_t>(v) - zp))) +
+          d.out_zp;
+      return clamp_i8(q);
+    };
+
+    if (!compact_p && d.n_ch_per_inp % blk == 0u) {
+      /* Block-tiled: within each row-block the branches follow one another a
+         channel-block at a time, so a whole blk*blk block is contiguous in
+         both source and destination. */
+      const std::uint32_t blk2 = blk * blk;
+      const std::uint32_t n_rb = d.n_rows / blk;
+      const std::uint32_t n_cb = d.n_ch_per_inp / blk;
+      const std::uint32_t tot_cb = n_cb * static_cast<std::uint32_t>(d.nb_inp);
+      for (std::uint32_t rb = 0u; rb < n_rb; ++rb) {
+        const std::int8_t *s = src + rb * n_cb * blk2;
+        std::int8_t *o =
+            out + (rb * tot_cb + static_cast<std::uint32_t>(p) * n_cb) * blk2;
+        for (std::uint32_t e = 0u; e < n_cb * blk2; ++e)
+          o[e] = conv(s[e]);
       }
+    } else {
+      /* Block-tiled with branch boundaries inside a block: gather element by
+         element. */
+      const std::uint32_t cblk_in = (d.n_ch_per_inp + blk - 1u) / blk;
+      const std::uint32_t tot_ch =
+          d.n_ch_per_inp * static_cast<std::uint32_t>(d.nb_inp);
+      const std::uint32_t cblk_out = (tot_ch + blk - 1u) / blk;
+      const std::uint32_t ch0 = static_cast<std::uint32_t>(p) * d.n_ch_per_inp;
+      auto blk_off = [blk](std::uint32_t row, std::uint32_t ch,
+                           std::uint32_t cblk) {
+        return ((row / blk) * cblk + ch / blk) * blk * blk + (row % blk) * blk +
+               (ch % blk);
+      };
+      const std::uint32_t rows = compact_p ? n_valid : d.n_rows;
+      for (std::uint32_t row = 0u; row < rows; ++row)
+        for (std::uint32_t c = 0u; c < d.n_ch_per_inp; ++c)
+          out[blk_off(row, ch0 + c, cblk_out)] =
+              conv(src[branch_off(row, c, cblk_in, blk, n_valid, compact_p)]);
     }
   }
 }
@@ -195,8 +255,7 @@ void run_format_input(const NnFormatInputStep &d) {
    Source layout: element (h_in, w_in, c_in) is at block [row/B][col/B] at
    position [row%B][col%B], where row = h_in*W + w_in, col = c_in. */
 void run_im2row(const NnIm2RowStep &d) {
-  const auto *src = reinterpret_cast<const std::int8_t *>(
-      static_cast<std::uintptr_t>(d.src_addr));
+  const std::uintptr_t src_base = static_cast<std::uintptr_t>(d.src_addr);
   auto *out =
       reinterpret_cast<vta_inp_t *>(static_cast<std::uintptr_t>(d.dst_addr));
 
@@ -259,8 +318,9 @@ void run_im2row(const NnIm2RowStep &d) {
               const std::uint32_t rr = row % B;
               const std::uint32_t cb = c_in / B;
               const std::uint32_t cc = c_in % B;
-              std::int64_t v = static_cast<std::int64_t>(
-                  src[(rb * C_blocks + cb) * B * B + rr * B + cc]);
+              std::int64_t v = rescaled_src(
+                  src_base, (rb * C_blocks + cb) * B * B + rr * B + cc,
+                  d.rescale_scale, d.rescale_offset);
               v -= d.offset_a;
               val = static_cast<vta_inp_t>(v);
             } else {
@@ -294,8 +354,7 @@ void run_int32_chain(const NnInt32ChainStep &d) {
   // Mirrors fsim_nn.cc's convert_vector_type<acc_dtype> +
   // subtract_offset(offset_a), and (when padded) cpu_functions.h's
   // pad_matrix(..., pad_value = -128).
-  const auto *src = reinterpret_cast<const std::int8_t *>(
-      static_cast<std::uintptr_t>(d.src_addr));
+  const std::uintptr_t src_base = static_cast<std::uintptr_t>(d.src_addr);
   auto *dst =
       reinterpret_cast<vta_acc_t *>(static_cast<std::uintptr_t>(d.dst_addr));
 
@@ -306,8 +365,10 @@ void run_int32_chain(const NnInt32ChainStep &d) {
     // path (which also widens the channel/spatial block-pad slots).  n_elems
     // is the block-padded count ceil(H*W/B)*B * ceil(C/B)*B.
     for (std::uint32_t i = 0u; i < d.n_elems; ++i)
-      dst[i] = static_cast<vta_acc_t>(static_cast<std::int32_t>(src[i]) -
-                                      d.offset_a);
+      dst[i] = static_cast<vta_acc_t>(
+          static_cast<std::int32_t>(rescaled_src(
+              src_base, i, d.rescale_scale, d.rescale_offset)) -
+          d.offset_a);
     return;
   }
 
@@ -343,8 +404,10 @@ void run_int32_chain(const NnInt32ChainStep &d) {
                                      static_cast<std::uint32_t>(w_in);
           const std::uint32_t soff = ((n_in / B) * C_blocks + c / B) * B * B +
                                      (n_in % B) * B + (c % B);
-          val = static_cast<vta_acc_t>(static_cast<std::int32_t>(src[soff]) -
-                                       d.offset_a);
+          val = static_cast<vta_acc_t>(
+              static_cast<std::int32_t>(rescaled_src(
+                  src_base, soff, d.rescale_scale, d.rescale_offset)) -
+              d.offset_a);
         } else {
           val = -128; /* spatial padding (pad_matrix fill, post-offset) */
         }
@@ -365,7 +428,7 @@ void run_int32_chain(const NnInt32ChainStep &d) {
    0 from the zero-init (which reproduces data_formatting's zero padding). */
 void run_convtranspose(const NnConvTransposeStep &d, const float *in,
                        float *out) {
-  const auto *wgt =
+  const auto *onnx_wgt =
       reinterpret_cast<const float *>(static_cast<std::uintptr_t>(d.wgt_addr));
   const float *bias = d.has_bias ? reinterpret_cast<const float *>(
                                        static_cast<std::uintptr_t>(d.bias_addr))
@@ -382,10 +445,79 @@ void run_convtranspose(const NnConvTransposeStep &d, const float *in,
   const std::uint32_t out_cblk = (Cout + B - 1u) / B; /* output col-blocks */
   const std::uint32_t out_rows = Hout * Wout;
 
+  /* Repack ONNX's [Cin][Cout][KH][KW] weights to [KH][KW][Cin][Cout], so that
+     output channels, walked innermost below, are contiguous. */
+  auto *wgt =
+      static_cast<float *>(std::malloc(sizeof(float) * Cin * Cout * kh * kw));
+  if (wgt == nullptr) {
+    xil_printf("run_convtranspose: out of memory\r\n");
+    return;
+  }
+  for (std::uint32_t ci = 0u; ci < Cin; ++ci)
+    for (std::uint32_t co = 0u; co < Cout; ++co)
+      for (std::uint32_t y = 0u; y < kh; ++y)
+        for (std::uint32_t x = 0u; x < kw; ++x)
+          wgt[((y * kw + x) * Cin + ci) * Cout + co] =
+              onnx_wgt[((ci * Cout + co) * kh + y) * kw + x];
+
+  /* Gather path: with stride == kernel and no padding, each output cell has a
+     single source pixel and tap (h_in = h_out/stride, ky = h_out%stride), so
+     each output position is accumulated once in a local buffer instead of
+     being swept once per input channel. The adds happen in the same order as
+     in the scatter below, bias last, so the result is identical. */
+  constexpr std::uint32_t kCtMaxCout = 512u;
+  const bool oneToOne = (d.stride == kh && d.stride == kw && pt == 0 &&
+                         pl == 0 && d.pad[2] == 0 && d.pad[3] == 0 &&
+                         Cout <= kCtMaxCout);
+  if (oneToOne) {
+    float acc[kCtMaxCout];
+    for (std::uint32_t orow = 0u; orow < out_rows; ++orow) {
+      const std::uint32_t h_out = orow / Wout, w_out = orow % Wout;
+      const std::uint32_t h_in = h_out / stride, ky = h_out % stride;
+      const std::uint32_t w_in = w_out / stride, kx = w_out % stride;
+      const std::uint32_t srow = h_in * Win + w_in;
+
+      for (std::uint32_t j = 0u; j < Cout; ++j)
+        acc[j] = 0.0f;
+
+      for (std::uint32_t c_in = 0u; c_in < Cin; ++c_in) {
+        const std::uint32_t s_off = ((srow / B) * in_cblk + c_in / B) * B * B +
+                                    (srow % B) * B + (c_in % B);
+        const float v = in[s_off];
+        if (v == 0.0f)
+          continue;
+        const float *wp = wgt + ((ky * kw + kx) * Cin + c_in) * Cout;
+        for (std::uint32_t j = 0u; j < Cout; ++j)
+          acc[j] += v * wp[j];
+      }
+
+      float *obase = out + (orow / B) * out_cblk * B * B + (orow % B) * B;
+      for (std::uint32_t cb = 0u; cb < out_cblk; ++cb) {
+        float *op = obase + cb * B * B;
+        const std::uint32_t n = (Cout - cb * B) < B ? (Cout - cb * B) : B;
+        for (std::uint32_t j = 0u; j < n; ++j)
+          op[j] = acc[cb * B + j] + (bias ? bias[cb * B + j] : 0.0f);
+        for (std::uint32_t j = n; j < B; ++j)
+          op[j] = 0.0f;
+      }
+    }
+    const std::uint32_t padded_rows = (out_rows + B - 1u) / B * B;
+    for (std::uint32_t orow = out_rows; orow < padded_rows; ++orow) {
+      float *obase = out + (orow / B) * out_cblk * B * B + (orow % B) * B;
+      for (std::uint32_t cb = 0u; cb < out_cblk; ++cb)
+        for (std::uint32_t j = 0u; j < B; ++j)
+          obase[cb * B * B + j] = 0.0f;
+    }
+    std::free(wgt);
+    return;
+  }
+
   for (std::uint32_t i = 0u; i < d.n_out_elems; ++i)
     out[i] = 0.0f;
 
-  /* 1. Scatter-accumulate (reference loop order c_in,h_in,w_in,c_out,ky,kx). */
+  /* 1. Scatter-accumulate over c_in,h_in,w_in,ky,kx,c_out. A source pixel
+     reaches each output cell at most once, so the order of the adds on a cell
+     depends only on c_in,h_in,w_in. */
   for (std::uint32_t c_in = 0u; c_in < Cin; ++c_in) {
     for (std::uint32_t h_in = 0u; h_in < Hin; ++h_in) {
       for (std::uint32_t w_in = 0u; w_in < Win; ++w_in) {
@@ -395,26 +527,33 @@ void run_convtranspose(const NnConvTransposeStep &d, const float *in,
         const float input_val = in[s_off];
         if (input_val == 0.0f)
           continue; /* numerically a no-op; kept for reference parity */
-        for (std::uint32_t c_out = 0u; c_out < Cout; ++c_out) {
-          for (std::uint32_t ky = 0u; ky < kh; ++ky) {
-            for (std::uint32_t kx = 0u; kx < kw; ++kx) {
-              const std::int32_t h_out =
-                  static_cast<std::int32_t>(h_in * stride + ky) - pt;
-              const std::int32_t w_out =
-                  static_cast<std::int32_t>(w_in * stride + kx) - pl;
-              if (h_out >= 0 && h_out < static_cast<std::int32_t>(Hout) &&
-                  w_out >= 0 && w_out < static_cast<std::int32_t>(Wout)) {
-                /* ONNX weight layout [Cin][Cout][KH][KW], no kernel flip. */
-                const std::uint32_t w_idx =
-                    c_in * (Cout * kh * kw) + c_out * (kh * kw) + ky * kw + kx;
-                const std::uint32_t orow =
-                    static_cast<std::uint32_t>(h_out) * Wout +
-                    static_cast<std::uint32_t>(w_out);
-                const std::uint32_t o_off =
-                    ((orow / B) * out_cblk + c_out / B) * B * B +
-                    (orow % B) * B + (c_out % B);
-                out[o_off] += input_val * wgt[w_idx];
-              }
+
+        for (std::uint32_t ky = 0u; ky < kh; ++ky) {
+          const std::int32_t h_out =
+              static_cast<std::int32_t>(h_in * stride + ky) - pt;
+          if (h_out < 0 || h_out >= static_cast<std::int32_t>(Hout))
+            continue;
+          for (std::uint32_t kx = 0u; kx < kw; ++kx) {
+            const std::int32_t w_out =
+                static_cast<std::int32_t>(w_in * stride + kx) - pl;
+            if (w_out < 0 || w_out >= static_cast<std::int32_t>(Wout))
+              continue;
+
+            const std::uint32_t orow =
+                static_cast<std::uint32_t>(h_out) * Wout +
+                static_cast<std::uint32_t>(w_out);
+            /* Everything below is fixed for this output position. */
+            float *obase =
+                out + (orow / B) * out_cblk * B * B + (orow % B) * B;
+            const float *wbase = wgt + ((ky * kw + kx) * Cin + c_in) * Cout;
+
+            for (std::uint32_t cb = 0u; cb < out_cblk; ++cb) {
+              float *op = obase + cb * B * B;
+              const float *wp = wbase + cb * B;
+              const std::uint32_t n =
+                  (Cout - cb * B) < B ? (Cout - cb * B) : B;
+              for (std::uint32_t j = 0u; j < n; ++j)
+                op[j] += input_val * wp[j];
             }
           }
         }
@@ -424,16 +563,18 @@ void run_convtranspose(const NnConvTransposeStep &d, const float *in,
 
   /* 2. Bias broadcast over all real (orow, c_out) cells. */
   if (bias) {
-    for (std::uint32_t c_out = 0u; c_out < Cout; ++c_out) {
-      const float bv = bias[c_out];
-      for (std::uint32_t orow = 0u; orow < out_rows; ++orow) {
-        const std::uint32_t o_off =
-            ((orow / B) * out_cblk + c_out / B) * B * B + (orow % B) * B +
-            (c_out % B);
-        out[o_off] += bv;
+    for (std::uint32_t orow = 0u; orow < out_rows; ++orow) {
+      float *obase = out + (orow / B) * out_cblk * B * B + (orow % B) * B;
+      for (std::uint32_t cb = 0u; cb < out_cblk; ++cb) {
+        float *op = obase + cb * B * B;
+        const float *bp = bias + cb * B;
+        const std::uint32_t n = (Cout - cb * B) < B ? (Cout - cb * B) : B;
+        for (std::uint32_t j = 0u; j < n; ++j)
+          op[j] += bp[j];
       }
     }
   }
+  std::free(wgt);
 }
 
 } // namespace vta
